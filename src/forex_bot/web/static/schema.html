@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forex Bot Platform — Database Schema Explorer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-alt: #182133;
+      --border: #243047;
+      --text: #e6edf7;
+      --muted: #8fa0bd;
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --blue: #3b82f6;
+      --blue-soft: rgba(59, 130, 246, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --purple: #a855f7;
+      --purple-soft: rgba(168, 85, 247, 0.16);
+      --cyan: #06b6d4;
+      --cyan-soft: rgba(6, 182, 212, 0.16);
+      --radius: 12px;
+      --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .hidden { display: none !important; }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 24px;
+      background: rgba(11, 15, 23, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.1rem;
+      font-weight: 700;
+    }
+    header .sub {
+      color: var(--muted);
+      font-size: 0.77rem;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    a.btn, button {
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    a.btn:hover, button:hover { background: #212d45; border-color: #36486b; }
+    button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+
+    main {
+      max-width: 1460px;
+      margin: 0 auto;
+      padding: 20px 24px 60px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .kpi-label {
+      font-size: 0.73rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .kpi-value {
+      font-size: 1.4rem;
+      font-weight: 700;
+      margin-top: 5px;
+    }
+    .kpi-sub { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .search-input {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.85rem;
+      width: 280px;
+      max-width: 100%;
+    }
+
+    /* ER Diagram */
+    .er-wrap {
+      overflow-x: auto;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+    svg#er-svg {
+      display: block;
+      min-width: 1080px;
+      width: 100%;
+      height: auto;
+    }
+    .er-node { cursor: pointer; }
+    .er-node:hover rect.node-box { stroke: #60a5fa; stroke-width: 2; }
+
+    /* Table cards grid */
+    .tables-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 520px) {
+      .tables-grid { grid-template-columns: 1fr; }
+    }
+
+    .table-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .table-card.selected {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+    }
+    .table-head {
+      padding: 12px 15px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .table-head strong {
+      font-size: 0.96rem;
+      letter-spacing: -0.01em;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.69rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .pill.pk { background: var(--amber-soft); color: var(--amber); }
+    .pill.fk { background: var(--blue-soft); color: #93c5fd; }
+    .pill.uq { background: var(--purple-soft); color: #d8b4fe; }
+    .pill.nn { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
+    .pill.domain { background: var(--cyan-soft); color: #67e8f9; }
+    .pill.rows { background: var(--green-soft); color: var(--green); }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    th {
+      text-align: left;
+      color: var(--muted);
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 7px 12px;
+      border-bottom: 1px solid rgba(36, 48, 71, 0.45);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    .table-foot {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      background: rgba(11, 15, 23, 0.45);
+      font-size: 0.74rem;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .enum-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .enum-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .enum-vals {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 8px;
+    }
+    .enum-val {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(11, 15, 23, 0.75);
+      border: 1px solid var(--border);
+      font-size: 0.72rem;
+      color: #cbd5e1;
+    }
+
+    pre.sql-code {
+      margin: 0;
+      padding: 14px;
+      border-radius: 10px;
+      background: #090d14;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-size: 0.78rem;
+      line-height: 1.5;
+      color: #cbd5e1;
+      max-height: 460px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Database Schema Explorer</h1>
+      <div class="sub mono">Forex Bot Platform • PostgreSQL Migrations + Live SQLite Runtime Inspector</div>
+    </div>
+    <div class="toolbar">
+      <button id="tab-pg" class="active" onclick="switchView('postgres')">PostgreSQL Production Schema</button>
+      <button id="tab-sqlite" onclick="switchView('sqlite')">Live SQLite Runtime DB</button>
+      <button id="tab-sql" onclick="switchView('sql')">Raw SQL Migrations</button>
+      <button onclick="loadSchema()">Refresh</button>
+      <a class="btn" href="/">← Trading Terminal</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpi-grid" aria-label="Database summary">
+      <div class="card">
+        <div class="kpi-label">PostgreSQL Tables</div>
+        <div class="kpi-value mono" id="kpi-pg-tables">0</div>
+        <div class="kpi-sub">Across 2 SQL migrations</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Foreign Key Relations</div>
+        <div class="kpi-value mono" id="kpi-pg-fks">0</div>
+        <div class="kpi-sub">Referential integrity links</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Custom ENUM Types</div>
+        <div class="kpi-value mono" id="kpi-pg-enums">0</div>
+        <div class="kpi-sub">Strict domain states</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Live SQLite Tables</div>
+        <div class="kpi-value mono" id="kpi-sq-tables">0</div>
+        <div class="kpi-sub mono" id="kpi-sq-path">—</div>
+      </div>
+    </section>
+
+    <!-- POSTGRES VIEW -->
+    <section id="view-postgres" style="display:flex;flex-direction:column;gap:18px;">
+      <div class="card">
+        <div class="controls-bar" style="margin-bottom:12px;">
+          <div>
+            <strong style="font-size:0.96rem;">Interactive Entity-Relationship Diagram (PostgreSQL)</strong>
+            <div style="font-size:0.76rem;color:var(--muted);">Click any table box to jump to its column definitions &amp; constraints below.</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.74rem;">
+            <span class="pill" style="background:rgba(59,130,246,0.18);color:#93c5fd;">Identity &amp; KYC</span>
+            <span class="pill" style="background:rgba(34,197,94,0.18);color:#86efac;">Wallets &amp; Ledger</span>
+            <span class="pill" style="background:rgba(168,85,247,0.18);color:#d8b4fe;">Trading Bots &amp; Orders</span>
+            <span class="pill" style="background:rgba(6,182,212,0.18);color:#67e8f9;">Audit &amp; Market Data</span>
+          </div>
+        </div>
+        <div class="er-wrap">
+          <svg id="er-svg" viewBox="0 0 1200 540" role="img" aria-label="Database Entity-Relationship Diagram"></svg>
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <strong style="font-size:0.98rem;">PostgreSQL Tables &amp; Columns</strong>
+        <input id="pg-filter" class="search-input" type="search" placeholder="Filter table or column name..." oninput="renderPgTables()" />
+      </div>
+
+      <div id="pg-tables-grid" class="tables-grid"></div>
+
+      <div class="card">
+        <strong style="font-size:0.96rem;display:block;margin-bottom:10px;">PostgreSQL ENUM Types</strong>
+        <div id="pg-enums-grid" class="enum-grid"></div>
+      </div>
+    </section>
+
+    <!-- SQLITE LIVE VIEW -->
+    <section id="view-sqlite" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+      <div class="card">
+        <strong style="font-size:0.96rem;">Live Runtime SQLite Database</strong>
+        <p style="margin:6px 0 0;font-size:0.82rem;color:var(--muted);">
+          Inspects the active local SQLite store powering user registration, KYC verification, sessions, wallets, double-entry ledger entries, bot configs, and prompt history.
+        </p>
+      </div>
+      <div id="sqlite-tables-grid" class="tables-grid"></div>
+    </section>
+
+    <!-- RAW SQL MIGRATIONS VIEW -->
+    <section id="view-sql" class="hidden" style="display:flex;flex-direction:column;gap:16px;"></section>
+  </main>
+
+  <script>
+    let schemaData = null;
+
+    function esc(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function switchView(name) {
+      for (const id of ["postgres", "sqlite", "sql"]) {
+        document.getElementById(`view-${id}`).classList.toggle("hidden", id !== name);
+      }
+      document.getElementById("tab-pg").classList.toggle("active", name === "postgres");
+      document.getElementById("tab-sqlite").classList.toggle("active", name === "sqlite");
+      document.getElementById("tab-sql").classList.toggle("active", name === "sql");
+    }
+
+    function focusTable(tableName) {
+      document.querySelectorAll(".table-card").forEach(el => el.classList.remove("selected"));
+      const target = document.getElementById(`tbl-${tableName}`);
+      if (target) {
+        target.classList.add("selected");
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+
+    function renderErDiagram(pg) {
+      const svg = document.getElementById("er-svg");
+      const positions = {
+        users: { x: 24, y: 30, color: "#3b82f6" },
+        kyc_submissions: { x: 24, y: 215, color: "#3b82f6" },
+        user_sessions: { x: 24, y: 385, color: "#3b82f6" },
+        wallets: { x: 320, y: 30, color: "#22c55e" },
+        ledger_entries: { x: 320, y: 240, color: "#22c55e" },
+        bot_instances: { x: 616, y: 30, color: "#a855f7" },
+        trades: { x: 616, y: 230, color: "#a855f7" },
+        bot_prompts: { x: 616, y: 395, color: "#a855f7" },
+        decision_audit_logs: { x: 912, y: 30, color: "#06b6d4" },
+        economic_events: { x: 912, y: 190, color: "#06b6d4" },
+        market_sentiment_snapshots: { x: 912, y: 320, color: "#06b6d4" },
+        market_candles: { x: 912, y: 430, color: "#06b6d4" },
+      };
+
+      const nodeW = 248;
+      const boxMeta = {};
+      const tableMap = Object.fromEntries(pg.tables.map(t => [t.name, t]));
+
+      // Compute node heights
+      for (const [name, pos] of Object.entries(positions)) {
+        const t = tableMap[name];
+        if (!t) continue;
+        const previewCols = t.columns.slice(0, 5);
+        const h = 34 + previewCols.length * 18 + (t.columns.length > 5 ? 16 : 8);
+        boxMeta[name] = { ...pos, w: nodeW, h, table: t, previewCols };
+      }
+
+      // Draw FK relationship edges first
+      let edgesSvg = `<defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+        </marker>
+      </defs>`;
+
+      for (const rel of pg.relationships) {
+        const src = boxMeta[rel.from_table];
+        const dst = boxMeta[rel.to_table];
+        if (!src || !dst) continue;
+        let x1 = src.x + src.w / 2;
+        let y1 = src.y + src.h / 2;
+        let x2 = dst.x + dst.w / 2;
+        let y2 = dst.y + dst.h / 2;
+
+        if (src.x > dst.x) {
+          x1 = src.x;
+          x2 = dst.x + dst.w;
+        } else if (src.x < dst.x) {
+          x1 = src.x + src.w;
+          x2 = dst.x;
+        } else if (src.y > dst.y) {
+          y1 = src.y;
+          y2 = dst.y + dst.h;
+        } else {
+          y1 = src.y + src.h;
+          y2 = dst.y;
+        }
+
+        const mx = (x1 + x2) / 2;
+        edgesSvg += `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}"
+          fill="none" stroke="#475569" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)">
+          <title>${esc(rel.from_table)}.${esc(rel.from_column)} → ${esc(rel.to_table)}.${esc(rel.to_column)}</title>
+        </path>`;
+      }
+
+      let nodesSvg = "";
+      for (const [name, b] of Object.entries(boxMeta)) {
+        const colLines = b.previewCols.map((c, idx) => {
+          const badge = c.pk ? "PK " : (c.fk ? "FK " : "");
+          const fill = c.pk ? "#fbbf24" : (c.fk ? "#93c5fd" : "#cbd5e1");
+          return `<text x="${b.x + 10}" y="${b.y + 48 + idx * 18}" fill="${fill}" font-size="11" font-family="ui-monospace, monospace">${esc(badge + c.name)}</text>
+            <text x="${b.x + b.w - 10}" y="${b.y + 48 + idx * 18}" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace, monospace">${esc(c.type.slice(0, 16))}</text>`;
+        }).join("");
+        const more = b.table.columns.length > 5
+          ? `<text x="${b.x + 10}" y="${b.y + 48 + 5 * 18}" fill="#64748b" font-size="10" font-family="ui-monospace, monospace">+ ${b.table.columns.length - 5} more columns…</text>`
+          : "";
+
+        nodesSvg += `
+          <g class="er-node" onclick="focusTable('${esc(name)}')">
+            <rect class="node-box" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="9" fill="#121826" stroke="${b.color}" stroke-width="1.4" />
+            <rect x="${b.x}" y="${b.y}" width="${b.w}" height="28" rx="9" fill="${b.color}" fill-opacity="0.22" />
+            <text x="${b.x + 10}" y="${b.y + 18}" fill="#f8fafc" font-size="12" font-weight="700" font-family="ui-monospace, monospace">${esc(name)}</text>
+            <text x="${b.x + b.w - 10}" y="${b.y + 18}" text-anchor="end" fill="#94a3b8" font-size="10">${b.table.columns.length} cols</text>
+            ${colLines}
+            ${more}
+          </g>`;
+      }
+
+      svg.innerHTML = edgesSvg + nodesSvg;
+    }
+
+    function renderPgTables() {
+      if (!schemaData) return;
+      const query = (document.getElementById("pg-filter").value || "").trim().toLowerCase();
+      const filtered = schemaData.postgres.tables.filter(t => {
+        if (!query) return true;
+        return t.name.toLowerCase().includes(query)
+          || t.domain.toLowerCase().includes(query)
+          || t.columns.some(c => c.name.toLowerCase().includes(query) || c.type.toLowerCase().includes(query));
+      });
+
+      document.getElementById("pg-tables-grid").innerHTML = filtered.map(t => {
+        const rows = t.columns.map(c => {
+          const tags = [];
+          if (c.pk) tags.push(`<span class="pill pk">PK</span>`);
+          if (c.fk) tags.push(`<span class="pill fk">FK → ${esc(c.fk)}</span>`);
+          if (c.unique) tags.push(`<span class="pill uq">UNIQUE</span>`);
+          if (c.not_null && !c.pk) tags.push(`<span class="pill nn">NOT NULL</span>`);
+          return `
+            <tr>
+              <td class="mono"><strong>${esc(c.name)}</strong></td>
+              <td class="mono" style="color:#93c5fd;">${esc(c.type)}</td>
+              <td style="display:flex;flex-wrap:wrap;gap:4px;">${tags.join("")}</td>
+            </tr>`;
+        }).join("");
+
+        const footItems = [];
+        if (t.constraints.length) {
+          footItems.push(`<div><strong>Constraints:</strong> <span class="mono">${t.constraints.map(esc).join(" • ")}</span></div>`);
+        }
+        if (t.indexes.length) {
+          footItems.push(`<div><strong>Indexes:</strong> <span class="mono">${t.indexes.map(i => `${esc(i.name)} (${esc(i.columns)})`).join(" • ")}</span></div>`);
+        }
+
+        return `
+          <article class="table-card" id="tbl-${esc(t.name)}">
+            <div class="table-head">
+              <strong class="mono">${esc(t.name)}</strong>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span class="pill domain">${esc(t.domain)}</span>
+                <span class="mono" style="font-size:0.7rem;color:var(--muted);">${esc(t.source)}</span>
+              </div>
+            </div>
+            <table>
+              <thead><tr><th>Column</th><th>Type</th><th>Keys &amp; Constraints</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+            ${footItems.length ? `<div class="table-foot">${footItems.join("")}</div>` : ""}
+          </article>`;
+      }).join("");
+    }
+
+    function renderAll() {
+      const pg = schemaData.postgres;
+      const sq = schemaData.sqlite;
+
+      document.getElementById("kpi-pg-tables").textContent = pg.tables.length;
+      document.getElementById("kpi-pg-fks").textContent = pg.relationships.length;
+      document.getElementById("kpi-pg-enums").textContent = pg.enums.length;
+      document.getElementById("kpi-sq-tables").textContent = sq.tables.length;
+      document.getElementById("kpi-sq-path").textContent = sq.db_path;
+
+      renderErDiagram(pg);
+      renderPgTables();
+
+      document.getElementById("pg-enums-grid").innerHTML = pg.enums.map(e => `
+        <div class="enum-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong class="mono" style="font-size:0.84rem;color:#fbbf24;">${esc(e.name)}</strong>
+            <span class="mono" style="font-size:0.68rem;color:var(--muted);">${esc(e.source)}</span>
+          </div>
+          <div class="enum-vals">
+            ${e.values.map(v => `<span class="enum-val mono">${esc(v)}</span>`).join("")}
+          </div>
+        </div>`).join("");
+
+      document.getElementById("sqlite-tables-grid").innerHTML = sq.tables.map(t => `
+        <article class="table-card">
+          <div class="table-head">
+            <strong class="mono">${esc(t.name)}</strong>
+            <span class="pill rows mono">${t.row_count} row${t.row_count === 1 ? "" : "s"}</span>
+          </div>
+          <table>
+            <thead><tr><th>Column</th><th>Type</th><th>Flags</th></tr></thead>
+            <tbody>
+              ${t.columns.map(c => `
+                <tr>
+                  <td class="mono"><strong>${esc(c.name)}</strong></td>
+                  <td class="mono" style="color:#93c5fd;">${esc(c.type)}</td>
+                  <td>
+                    ${c.pk ? `<span class="pill pk">PK</span>` : ""}
+                    ${c.not_null && !c.pk ? `<span class="pill nn">NOT NULL</span>` : ""}
+                  </td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </article>`).join("");
+
+      document.getElementById("view-sql").innerHTML = pg.migrations.map(m => `
+        <div class="card">
+          <strong class="mono" style="display:block;margin-bottom:10px;">infra/migrations/${esc(m.filename)}</strong>
+          <pre class="sql-code mono">${esc(m.sql)}</pre>
+        </div>`).join("");
+    }
+
+    async function loadSchema() {
+      const res = await fetch("/api/schema");
+      if (!res.ok) return;
+      schemaData = await res.json();
+      renderAll();
+    }
+
+    loadSchema();
+  </script>
+</body>
+</html>

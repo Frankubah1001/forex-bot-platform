@@ -1,0 +1,1167 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path
+import random
+import threading
+import time
+from typing import Any
+import uuid
+
+from forex_bot.analysis.currency_strength import CurrencyStrengthMeter
+from forex_bot.analysis.technicals import analyze_technicals
+from forex_bot.core.engine import TradingEngine
+from forex_bot.core.prompt_parser import BotPromptInterpreter, DEFAULT_SUPPORTED_PAIRS
+from forex_bot.execution.paper_adapter import PaperBrokerAdapter
+from forex_bot.shared.models import (
+    BotConfig,
+    BotPromptRecord,
+    BotState,
+    Candle,
+    EconomicEvent,
+    EventImpact,
+    KycStatus,
+    LotTier,
+    PriceTick,
+    SentimentMode,
+    SentimentSnapshot,
+    TradeStatus,
+    UserAccount,
+    pip_size,
+    validate_currency_pair,
+)
+from forex_bot.users.service import (
+    AuthenticationError,
+    KycRequiredError,
+    RegistrationError,
+    UserAuthKycService,
+)
+from forex_bot.users.store import PlatformStateStore
+from forex_bot.wallet.ledger import InsufficientFundsError, WalletLedgerService
+from forex_bot.web.schema_inspector import inspect_sqlite_schema, parse_postgres_migrations
+
+STATIC_DIR = Path(__file__).parent / "static"
+DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "platform.db"
+SESSION_COOKIE_NAME = "fbp_session"
+
+
+class MultiUserTradingRuntime:
+    """Thread-safe multi-user runtime with registration, KYC, wallet ledger, bot prompting, and live paper broker."""
+
+    def __init__(self, db_path: str | Path | None = DEFAULT_DB_PATH) -> None:
+        self.lock = threading.RLock()
+        self.rng = random.Random(42)
+        self.wallet_service = WalletLedgerService()
+        self.auth_service = UserAuthKycService(self.wallet_service)
+        self.broker = PaperBrokerAdapter()
+        self.pairs = list(DEFAULT_SUPPORTED_PAIRS)
+        self.prompt_interpreter = BotPromptInterpreter(tuple(self.pairs))
+        self.store = PlatformStateStore(db_path) if db_path is not None else None
+
+        self.engines_by_user: dict[str, TradingEngine] = {}
+        self.prompts_by_user: dict[str, list[BotPromptRecord]] = {}
+        self._next_magic_number = 770100
+
+        # Market state & simulated events
+        self.step_counter = 0
+        self.news_blackout_enabled = False
+        self.wide_spread_enabled = False
+        self.candles_by_pair: dict[str, list[Candle]] = {}
+        self.ticks: dict[str, PriceTick] = {}
+        self.sentiments: dict[str, SentimentSnapshot] = {}
+        self._seed_market()
+
+        # Restore persisted users, wallets, bot configs, and prompt logs
+        if self.store is not None:
+            saved_bots, saved_prompts = self.store.load_all(self.wallet_service, self.auth_service)
+            self.prompts_by_user = saved_prompts
+            for user in self.auth_service.list_users():
+                saved = saved_bots.get(user.user_id)
+                if saved is not None:
+                    cfg, desired_active = saved
+                    self._next_magic_number = max(self._next_magic_number, cfg.magic_number + 1)
+                else:
+                    cfg = self._default_bot_config(user)
+                    desired_active = False
+                engine = TradingEngine(
+                    config=cfg,
+                    broker=self.broker,
+                    wallet_service=self.wallet_service,
+                )
+                wallet = self.wallet_service.get_wallet(user.wallet_id)
+                cfg.allocated_capital = wallet.allocated_capital
+                engine.drawdown_guard.starting_day_capital = wallet.allocated_capital
+                if desired_active and user.kyc_status == KycStatus.VERIFIED and wallet.allocated_capital > 0:
+                    engine.start()
+                self.engines_by_user[user.user_id] = engine
+
+    def close(self) -> None:
+        if self.store is not None:
+            self.store.close()
+
+    def _default_bot_config(self, user: UserAccount) -> BotConfig:
+        magic = self._next_magic_number
+        self._next_magic_number += 1
+        return BotConfig(
+            bot_id=f"bot-{user.user_id[-8:]}",
+            user_id=user.user_id,
+            wallet_id=user.wallet_id,
+            magic_number=magic,
+            allocated_capital=Decimal("0.00"),
+            target_pairs=["EUR/USD", "GBP/USD", "USD/JPY", "GBP/JPY"],
+            lot_tier=LotTier.MICRO,
+            risk_per_trade_pct=0.015,
+            max_daily_drawdown_pct=0.05,
+            sl_pips=25.0,
+            tp_pips=50.0,
+            breakeven_trigger_pips=15.0,
+            trailing_stop_pips=15.0,
+            max_spread_pips=2.5,
+            news_blackout_minutes=30,
+            session_start_utc=0,
+            session_end_utc=23,
+            sentiment_mode=SentimentMode.FOLLOW_MAJORITY,
+        )
+
+    def _ensure_engine(self, user: UserAccount) -> TradingEngine:
+        engine = self.engines_by_user.get(user.user_id)
+        if engine is None:
+            cfg = self._default_bot_config(user)
+            engine = TradingEngine(
+                config=cfg,
+                broker=self.broker,
+                wallet_service=self.wallet_service,
+            )
+            self.engines_by_user[user.user_id] = engine
+            self._persist_bot(engine)
+        return engine
+
+    def _persist_user(self, user: UserAccount) -> None:
+        if self.store is not None:
+            self.store.save_user(user)
+
+    def _persist_sessions(self) -> None:
+        if self.store is not None:
+            self.store.save_sessions(self.auth_service)
+
+    def _persist_wallet(self, wallet_id: str) -> None:
+        if self.store is not None:
+            self.store.save_wallet(self.wallet_service.get_wallet(wallet_id))
+
+    def _persist_bot(self, engine: TradingEngine) -> None:
+        if self.store is not None:
+            desired_active = engine.state in {
+                BotState.ACTIVE,
+                BotState.PAUSED_NEWS,
+                BotState.PAUSED_SESSION,
+            }
+            self.store.save_bot_config(engine.config, desired_active)
+
+    def _persist_prompt(self, record: BotPromptRecord) -> None:
+        if self.store is not None:
+            self.store.save_prompt(record)
+
+    def _seed_market(self) -> None:
+        base_specs = {
+            "EUR/USD": (1.0840, 0.00045, 74.0),   # Uptrending
+            "GBP/USD": (1.2620, 0.00050, 71.0),   # Uptrending
+            "USD/JPY": (153.20, -0.055, 28.0),    # Downtrending
+            "GBP/JPY": (193.50, 0.008, 52.0),     # Sideways / choppy
+            "AUD/USD": (0.6540, 0.00038, 69.0),   # Uptrending
+            "USD/CHF": (0.8890, -0.00036, 31.0),  # Downtrending
+            "USD/CAD": (1.3680, 0.00010, 50.0),   # Sideways
+            "NZD/USD": (0.6020, 0.00032, 67.0),   # Mild uptrend
+        }
+        now = datetime.now(timezone.utc)
+        for sym, (start, drift, long_pct) in base_specs.items():
+            p_size = pip_size(sym)
+            candles: list[Candle] = []
+            price = start
+            for i in range(55):
+                if sym in {"GBP/JPY", "USD/CAD"}:
+                    delta = (8 * p_size) if (i % 2 == 0) else (-8 * p_size)
+                else:
+                    noise = self.rng.uniform(-0.35, 0.35) * abs(drift)
+                    delta = drift + noise
+                o = price
+                c = price + delta
+                h = max(o, c) + (6 * p_size)
+                l = min(o, c) - (6 * p_size)
+                candles.append(
+                    Candle(
+                        symbol=sym,
+                        timeframe="H1",
+                        open_time=now - timedelta(hours=55 - i),
+                        open=round(o, 6),
+                        high=round(h, 6),
+                        low=round(l, 6),
+                        close=round(c, 6),
+                        volume=round(self.rng.uniform(800, 2400), 1),
+                    )
+                )
+                price = c
+            self.candles_by_pair[sym] = candles
+            spread = 1.1 * p_size
+            self.ticks[sym] = PriceTick(
+                symbol=sym,
+                bid=round(price, 6),
+                ask=round(price + spread, 6),
+                timestamp=now,
+            )
+            self.sentiments[sym] = SentimentSnapshot(
+                symbol=sym,
+                long_pct=long_pct,
+                short_pct=round(100.0 - long_pct, 1),
+                news_polarity=0.15 if long_pct > 60 else (-0.15 if long_pct < 40 else 0.0),
+                source="OANDA Position Book (Sim)",
+                captured_at=now,
+            )
+
+    def _active_events(self, now: datetime) -> list[EconomicEvent]:
+        if not self.news_blackout_enabled:
+            return []
+        return [
+            EconomicEvent(
+                event_id="sim-nfp-live",
+                currency="USD",
+                title="US Non-Farm Employment Change (NFP)",
+                impact=EventImpact.HIGH,
+                scheduled_at_utc=now + timedelta(minutes=12),
+            )
+        ]
+
+    # ------------------------------------------------------------------
+    # Auth & KYC Operations
+    # ------------------------------------------------------------------
+    def register_user(
+        self,
+        email: str,
+        full_name: str,
+        password: str,
+        accept_risk_disclosure: bool,
+    ) -> tuple[UserAccount, str]:
+        with self.lock:
+            user, wallet, token = self.auth_service.register(
+                email=email,
+                full_name=full_name,
+                password=password,
+                accept_risk_disclosure=accept_risk_disclosure,
+            )
+            engine = self._ensure_engine(user)
+            self._persist_user(user)
+            self._persist_wallet(wallet.wallet_id)
+            self._persist_bot(engine)
+            self._persist_sessions()
+            return user, token
+
+    def login_user(self, email: str, password: str) -> tuple[UserAccount, str]:
+        with self.lock:
+            user, token = self.auth_service.login(email=email, password=password)
+            self._ensure_engine(user)
+            self._persist_sessions()
+            return user, token
+
+    def logout_user(self, token: str | None) -> None:
+        with self.lock:
+            self.auth_service.logout(token)
+            self._persist_sessions()
+
+    def submit_kyc(
+        self,
+        user: UserAccount,
+        document_type: str,
+        document_number: str,
+        country: str,
+        date_of_birth: str,
+        residential_address: str,
+        auto_verify: bool = True,
+    ) -> UserAccount:
+        with self.lock:
+            updated = self.auth_service.submit_kyc(
+                user_id=user.user_id,
+                document_type=document_type,
+                document_number=document_number,
+                country=country,
+                date_of_birth=date_of_birth,
+                residential_address=residential_address,
+                auto_verify=auto_verify,
+            )
+            self._persist_user(updated)
+            return updated
+
+    # ------------------------------------------------------------------
+    # Wallet Operations (KYC-Gated)
+    # ------------------------------------------------------------------
+    def deposit_wallet(self, user: UserAccount, amount: Decimal, method: str = "CARD") -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            method_clean = method.strip().upper() or "CARD"
+            ref = f"{method_clean.lower()}-{uuid.uuid4().hex[:8]}"
+            idem = str(uuid.uuid4())
+            entry = self.wallet_service.deposit(user.wallet_id, amount, ref, idem)
+            if entry is not None:
+                entry.metadata["method"] = method_clean
+            self._persist_wallet(user.wallet_id)
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            return {
+                "reference_id": ref,
+                "method": method_clean,
+                "deposited": float(amount),
+                "total_balance": float(wallet.total_balance),
+                "available_for_withdrawal": float(wallet.available_for_withdrawal),
+            }
+
+    def withdraw_wallet(self, user: UserAccount, amount: Decimal) -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            ref = f"wd-{uuid.uuid4().hex[:8]}"
+            self.wallet_service.withdraw(user.wallet_id, amount, ref, str(uuid.uuid4()))
+            self._persist_wallet(user.wallet_id)
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            return {
+                "reference_id": ref,
+                "withdrawn": float(amount),
+                "total_balance": float(wallet.total_balance),
+                "available_for_withdrawal": float(wallet.available_for_withdrawal),
+            }
+
+    def allocate_to_bot(self, user: UserAccount, amount: Decimal) -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            self.wallet_service.allocate_to_bot(
+                user.wallet_id, engine.config.bot_id, amount, f"alloc-{uuid.uuid4().hex[:10]}"
+            )
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            engine.config.allocated_capital = wallet.allocated_capital
+            engine.drawdown_guard.sync_capital(wallet.allocated_capital)
+            self._persist_wallet(user.wallet_id)
+            self._persist_bot(engine)
+            return {
+                "allocated_delta": float(amount),
+                "allocated_capital": float(wallet.allocated_capital),
+                "available_for_withdrawal": float(wallet.available_for_withdrawal),
+            }
+
+    def deallocate_from_bot(self, user: UserAccount, amount: Decimal | None = None) -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            release_amt = amount if amount is not None else wallet.free_margin_in_pool
+            if release_amt <= 0:
+                raise InsufficientFundsError("No free unencumbered bot capital available to release.")
+            self.wallet_service.deallocate_from_bot(
+                user.wallet_id, engine.config.bot_id, release_amt, f"dealloc-{uuid.uuid4().hex[:10]}"
+            )
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            engine.config.allocated_capital = wallet.allocated_capital
+            self._persist_wallet(user.wallet_id)
+            self._persist_bot(engine)
+            return {
+                "released_amount": float(release_amt),
+                "allocated_capital": float(wallet.allocated_capital),
+                "available_for_withdrawal": float(wallet.available_for_withdrawal),
+            }
+
+    # ------------------------------------------------------------------
+    # Bot Prompting & Direct Controls (KYC-Gated)
+    # ------------------------------------------------------------------
+    def prompt_bot(
+        self,
+        user: UserAccount,
+        prompt_text: str,
+        explicit_allocate_amount: Decimal | None = None,
+    ) -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            parsed = self.prompt_interpreter.parse(prompt_text)
+
+            allocated_delta = Decimal("0")
+            applied_changes: dict[str, Any] = {}
+            summary_parts: list[str] = []
+
+            if parsed.action == "EMERGENCY_STOP":
+                closed = engine.emergency_stop(self.ticks)
+                applied_changes["closed_positions"] = len(closed)
+                summary_parts.append(f"Emergency stop executed; closed {len(closed)} open position(s).")
+            elif parsed.action == "PAUSE":
+                if engine.state in {BotState.ACTIVE, BotState.PAUSED_NEWS, BotState.PAUSED_SESSION}:
+                    engine.graceful_pause()
+                    summary_parts.append("Bot switched to PAUSED_GRACEFUL (monitoring open trades only).")
+                else:
+                    summary_parts.append(f"Bot is already {engine.state.value}.")
+            elif parsed.action == "DEALLOCATE":
+                res = self.deallocate_from_bot(user, parsed.deallocate_amount)
+                released = Decimal(str(res["released_amount"]))
+                allocated_delta = -released
+                applied_changes["released_amount"] = float(released)
+                summary_parts.append(f"Released ${released:.2f} back to withdrawable wallet balance.")
+            else:
+                # START_TRADING: compute wallet capital allocation first
+                target_alloc = explicit_allocate_amount or parsed.allocate_amount
+                if target_alloc is None and parsed.allocate_pct_of_wallet is not None:
+                    raw = wallet.available_for_withdrawal * Decimal(str(parsed.allocate_pct_of_wallet))
+                    target_alloc = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+                if target_alloc is not None and target_alloc > 0:
+                    self.wallet_service.allocate_to_bot(
+                        user.wallet_id, engine.config.bot_id, target_alloc, f"prompt-alloc-{uuid.uuid4().hex[:10]}"
+                    )
+                    allocated_delta = target_alloc
+                    applied_changes["allocated_from_wallet"] = float(target_alloc)
+                    summary_parts.append(f"Allocated ${target_alloc:.2f} from wallet to bot pool.")
+                elif wallet.allocated_capital <= 0:
+                    if wallet.available_for_withdrawal > 0:
+                        auto_alloc = wallet.available_for_withdrawal
+                        self.wallet_service.allocate_to_bot(
+                            user.wallet_id, engine.config.bot_id, auto_alloc, f"prompt-alloc-{uuid.uuid4().hex[:10]}"
+                        )
+                        allocated_delta = auto_alloc
+                        applied_changes["allocated_from_wallet"] = float(auto_alloc)
+                        summary_parts.append(
+                            f"Allocated full available wallet balance (${auto_alloc:.2f}) to bot pool."
+                        )
+                    else:
+                        raise InsufficientFundsError(
+                            "Your wallet has $0.00 available. Please fund your wallet first before prompting the bot to trade."
+                        )
+
+                wallet = self.wallet_service.get_wallet(user.wallet_id)
+                engine.config.allocated_capital = wallet.allocated_capital
+                engine.drawdown_guard.sync_capital(wallet.allocated_capital)
+
+                # Apply parsed strategy & guardrail overrides
+                if parsed.target_pairs:
+                    engine.config.target_pairs = list(parsed.target_pairs)
+                    applied_changes["target_pairs"] = list(parsed.target_pairs)
+                    summary_parts.append(f"Pairs: {', '.join(parsed.target_pairs)}.")
+                if parsed.lot_tier is not None:
+                    engine.config.lot_tier = parsed.lot_tier
+                    applied_changes["lot_tier"] = parsed.lot_tier.value
+                if parsed.risk_per_trade_pct is not None:
+                    engine.config.risk_per_trade_pct = parsed.risk_per_trade_pct
+                    applied_changes["risk_per_trade_pct"] = round(parsed.risk_per_trade_pct * 100, 2)
+                if parsed.max_daily_drawdown_pct is not None:
+                    engine.config.max_daily_drawdown_pct = parsed.max_daily_drawdown_pct
+                    engine.drawdown_guard.max_daily_drawdown_pct = parsed.max_daily_drawdown_pct
+                    applied_changes["max_daily_drawdown_pct"] = round(parsed.max_daily_drawdown_pct * 100, 2)
+                if parsed.sl_pips is not None:
+                    engine.config.sl_pips = parsed.sl_pips
+                    applied_changes["sl_pips"] = parsed.sl_pips
+                if parsed.tp_pips is not None:
+                    engine.config.tp_pips = parsed.tp_pips
+                    applied_changes["tp_pips"] = parsed.tp_pips
+                if parsed.max_spread_pips is not None:
+                    engine.config.max_spread_pips = parsed.max_spread_pips
+                    applied_changes["max_spread_pips"] = parsed.max_spread_pips
+                if parsed.sentiment_mode is not None:
+                    engine.config.sentiment_mode = parsed.sentiment_mode
+                    applied_changes["sentiment_mode"] = parsed.sentiment_mode.value
+                if parsed.profile is not None:
+                    applied_changes["profile"] = parsed.profile
+
+                # Activate bot
+                if engine.state == BotState.STOPPED_RISK_LIMIT:
+                    engine.fsm.transition(BotState.IDLE, "Manual reset via user prompt.")
+                    engine.drawdown_guard.daily_realized_pnl = Decimal("0")
+                if engine.state == BotState.IDLE:
+                    engine.start()
+                elif engine.state == BotState.PAUSED_GRACEFUL:
+                    engine.resume()
+
+                # Evaluate immediately on current market data so user gets instant trading feedback
+                now = datetime.now(timezone.utc)
+                engine.step(
+                    now_utc=now,
+                    ticks=self.ticks,
+                    candles_by_pair=self.candles_by_pair,
+                    events=self._active_events(now),
+                    sentiments=self.sentiments,
+                )
+                summary_parts.append(
+                    f"Bot is {engine.state.value} trading with ${wallet.allocated_capital:.2f} pool capital."
+                )
+
+            record = BotPromptRecord(
+                prompt_id=f"prm-{uuid.uuid4().hex[:10]}",
+                user_id=user.user_id,
+                bot_id=engine.config.bot_id,
+                prompt_text=parsed.raw_prompt,
+                action=parsed.action,
+                summary=" ".join(summary_parts),
+                allocated_delta=allocated_delta,
+                applied_changes=applied_changes,
+            )
+            self.prompts_by_user.setdefault(user.user_id, []).append(record)
+            self._persist_wallet(user.wallet_id)
+            self._persist_bot(engine)
+            self._persist_prompt(record)
+
+            return {
+                "ok": True,
+                "state": engine.state.value,
+                "summary": record.summary,
+                "prompt": self._serialize_prompt(record),
+            }
+
+    def start_bot(self, user: UserAccount) -> str:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            if wallet.allocated_capital <= 0:
+                if wallet.available_for_withdrawal > 0:
+                    raise InsufficientFundsError(
+                        "Allocate funds from your wallet to the bot pool (or use Prompt Bot to Trade) before starting."
+                    )
+                raise InsufficientFundsError(
+                    "Fund your wallet and allocate capital to your bot before starting."
+                )
+            engine.config.allocated_capital = wallet.allocated_capital
+            engine.drawdown_guard.sync_capital(wallet.allocated_capital)
+            if engine.state == BotState.STOPPED_RISK_LIMIT:
+                engine.fsm.transition(BotState.IDLE, "Manual reset after drawdown halt.")
+                engine.drawdown_guard.daily_realized_pnl = Decimal("0")
+            if engine.state == BotState.IDLE:
+                engine.start()
+            elif engine.state == BotState.PAUSED_GRACEFUL:
+                engine.resume()
+            now = datetime.now(timezone.utc)
+            engine.step(
+                now_utc=now,
+                ticks=self.ticks,
+                candles_by_pair=self.candles_by_pair,
+                events=self._active_events(now),
+                sentiments=self.sentiments,
+            )
+            self._persist_wallet(user.wallet_id)
+            self._persist_bot(engine)
+            return engine.state.value
+
+    def pause_bot(self, user: UserAccount) -> str:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            if engine.state in {BotState.ACTIVE, BotState.PAUSED_NEWS, BotState.PAUSED_SESSION}:
+                engine.graceful_pause()
+            self._persist_bot(engine)
+            return engine.state.value
+
+    def emergency_stop_bot(self, user: UserAccount) -> tuple[str, int]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            closed = engine.emergency_stop(self.ticks)
+            self._persist_wallet(user.wallet_id)
+            self._persist_bot(engine)
+            return engine.state.value, len(closed)
+
+    def update_bot_config(self, user: UserAccount, data: dict[str, Any]) -> None:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            engine = self._ensure_engine(user)
+            cfg = engine.config
+            if "target_pairs" in data and isinstance(data["target_pairs"], list):
+                validated = [validate_currency_pair(p) for p in data["target_pairs"]]
+                if not validated:
+                    raise ValueError("Select at least one currency pair.")
+                for p in validated:
+                    if p not in self.pairs:
+                        raise ValueError(f"Unsupported feed pair: {p}")
+                cfg.target_pairs = validated
+            if "lot_tier" in data:
+                cfg.lot_tier = LotTier(data["lot_tier"])
+            if "risk_per_trade_pct" in data:
+                val = float(data["risk_per_trade_pct"]) / 100.0
+                if not (0.001 <= val <= 0.05):
+                    raise ValueError("Risk per trade must be between 0.1% and 5%.")
+                cfg.risk_per_trade_pct = val
+            if "max_daily_drawdown_pct" in data:
+                val = float(data["max_daily_drawdown_pct"]) / 100.0
+                if not (0.01 <= val <= 0.25):
+                    raise ValueError("Max daily drawdown must be between 1% and 25%.")
+                cfg.max_daily_drawdown_pct = val
+                engine.drawdown_guard.max_daily_drawdown_pct = val
+            if "sl_pips" in data:
+                cfg.sl_pips = max(5.0, float(data["sl_pips"]))
+            if "tp_pips" in data:
+                cfg.tp_pips = max(5.0, float(data["tp_pips"]))
+            if "max_spread_pips" in data:
+                cfg.max_spread_pips = max(0.5, float(data["max_spread_pips"]))
+            if "sentiment_mode" in data:
+                cfg.sentiment_mode = SentimentMode(data["sentiment_mode"])
+            self._persist_bot(engine)
+
+    # ------------------------------------------------------------------
+    # Market Tick & Multi-User Execution
+    # ------------------------------------------------------------------
+    def tick_once(self) -> None:
+        with self.lock:
+            self.step_counter += 1
+            now = datetime.now(timezone.utc)
+            wave = math.sin(self.step_counter / 6.0)
+
+            for sym in self.pairs:
+                p_size = pip_size(sym)
+                candles = self.candles_by_pair[sym]
+                prev_close = candles[-1].close
+
+                if sym == "EUR/USD":
+                    step_pips = 2.8 + (1.8 * wave) + self.rng.uniform(-1.2, 1.4)
+                elif sym == "GBP/USD":
+                    step_pips = 2.2 - (1.5 * wave) + self.rng.uniform(-1.5, 1.5)
+                elif sym == "USD/JPY":
+                    step_pips = -2.6 + (1.4 * wave) + self.rng.uniform(-1.2, 1.2)
+                elif sym == "AUD/USD":
+                    step_pips = 2.1 + (1.3 * wave) + self.rng.uniform(-1.1, 1.2)
+                elif sym == "USD/CHF":
+                    step_pips = -2.0 + (1.1 * wave) + self.rng.uniform(-1.0, 1.0)
+                elif sym == "NZD/USD":
+                    step_pips = 1.7 - (1.0 * wave) + self.rng.uniform(-1.0, 1.0)
+                else:
+                    step_pips = (4.0 if self.step_counter % 2 == 0 else -4.0) + self.rng.uniform(-1.0, 1.0)
+
+                new_close = round(prev_close + (step_pips * p_size), 6)
+                high = round(max(prev_close, new_close) + (4 * p_size), 6)
+                low = round(min(prev_close, new_close) - (4 * p_size), 6)
+                candles.append(
+                    Candle(
+                        symbol=sym,
+                        timeframe="H1",
+                        open_time=now,
+                        open=prev_close,
+                        high=high,
+                        low=low,
+                        close=new_close,
+                        volume=round(self.rng.uniform(900, 2600), 1),
+                    )
+                )
+                if len(candles) > 80:
+                    del candles[0]
+
+                spread_pips = 4.2 if self.wide_spread_enabled else round(self.rng.uniform(0.8, 1.7), 2)
+                self.ticks[sym] = PriceTick(
+                    symbol=sym,
+                    bid=new_close,
+                    ask=round(new_close + spread_pips * p_size, 6),
+                    timestamp=now,
+                )
+
+            events = self._active_events(now)
+            for user_id, engine in list(self.engines_by_user.items()):
+                if engine.state in {BotState.IDLE, BotState.STOPPED_RISK_LIMIT}:
+                    continue
+                user = self.auth_service.get_user(user_id)
+                if user.kyc_status != KycStatus.VERIFIED:
+                    continue
+                wallet = self.wallet_service.get_wallet(user.wallet_id)
+                before_len = len(wallet.ledger)
+                engine.step(
+                    now_utc=now,
+                    ticks=self.ticks,
+                    candles_by_pair=self.candles_by_pair,
+                    events=events,
+                    sentiments=self.sentiments,
+                )
+                if len(wallet.ledger) != before_len:
+                    engine.config.allocated_capital = wallet.allocated_capital
+                    self._persist_wallet(user.wallet_id)
+                    self._persist_bot(engine)
+
+    # ------------------------------------------------------------------
+    # Snapshot Serialization
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _serialize_prompt(record: BotPromptRecord) -> dict[str, Any]:
+        return {
+            "prompt_id": record.prompt_id,
+            "prompt_text": record.prompt_text,
+            "action": record.action,
+            "summary": record.summary,
+            "allocated_delta": float(record.allocated_delta),
+            "applied_changes": record.applied_changes,
+            "created_at": record.created_at.isoformat(),
+        }
+
+    def get_snapshot(self, user: UserAccount) -> dict[str, Any]:
+        with self.lock:
+            now = datetime.now(timezone.utc)
+            engine = self._ensure_engine(user)
+            wallet = self.wallet_service.get_wallet(user.wallet_id)
+            meter = CurrencyStrengthMeter(lookback_candles=12)
+            strength_scores = meter.compute_scores(self.candles_by_pair)
+
+            open_positions = self.broker.list_open_positions(engine.config.magic_number)
+            floating_total = Decimal("0")
+            open_rows: list[dict[str, Any]] = []
+            for p in open_positions:
+                tick = self.ticks[p.symbol]
+                fpnl = self.broker.compute_floating_pnl(p, tick)
+                floating_total += fpnl
+                open_rows.append(
+                    {
+                        "trade_id": p.trade_id,
+                        "broker_order_id": p.broker_order_id,
+                        "magic_number": p.magic_number,
+                        "symbol": p.symbol,
+                        "side": p.side.value,
+                        "lot_size": p.lot_size,
+                        "entry_price": p.entry_price,
+                        "current_price": tick.bid if p.side.value == "BUY" else tick.ask,
+                        "stop_loss": p.stop_loss,
+                        "take_profit": p.take_profit,
+                        "breakeven_applied": p.breakeven_applied,
+                        "margin_locked": float(p.margin_locked),
+                        "floating_pnl": float(fpnl),
+                        "opened_at": p.opened_at.isoformat(),
+                    }
+                )
+
+            closed_rows = [
+                {
+                    "trade_id": p.trade_id,
+                    "symbol": p.symbol,
+                    "side": p.side.value,
+                    "lot_size": p.lot_size,
+                    "entry_price": p.entry_price,
+                    "exit_price": p.exit_price,
+                    "realized_pnl": float(p.realized_pnl),
+                    "close_reason": p.close_reason,
+                    "closed_at": p.closed_at.isoformat() if p.closed_at else None,
+                }
+                for p in reversed(list(self.broker._positions.values()))
+                if p.status == TradeStatus.CLOSED and p.magic_number == engine.config.magic_number
+            ][:20]
+
+            market_rows: list[dict[str, Any]] = []
+            for sym in self.pairs:
+                tick = self.ticks[sym]
+                tech = analyze_technicals(
+                    self.candles_by_pair[sym],
+                    adx_trend_threshold=engine.config.adx_trend_threshold,
+                    adx_neutral_threshold=engine.config.adx_neutral_threshold,
+                )
+                sent = self.sentiments[sym]
+                market_rows.append(
+                    {
+                        "symbol": sym,
+                        "targeted": sym in engine.config.target_pairs,
+                        "bid": tick.bid,
+                        "ask": tick.ask,
+                        "spread_pips": tick.spread_pips,
+                        "trend_state": tech.trend_state.value,
+                        "adx": tech.adx,
+                        "rsi": tech.rsi,
+                        "ema_fast": tech.ema_fast,
+                        "ema_slow": tech.ema_slow,
+                        "long_pct": sent.long_pct,
+                        "short_pct": sent.short_pct,
+                    }
+                )
+
+            audit_rows = [
+                {
+                    "timestamp": r.timestamp.isoformat(),
+                    "symbol": r.symbol,
+                    "bot_state": r.bot_state.value,
+                    "decision": r.decision.value,
+                    "reason": r.reason,
+                    "trade_id": r.trade_id,
+                    "indicators": r.indicators_snapshot,
+                }
+                for r in reversed(engine.audit_logger.latest(30))
+            ]
+
+            notifications = [
+                {
+                    "timestamp": n.timestamp.isoformat(),
+                    "severity": n.severity,
+                    "title": n.title,
+                    "message": n.message,
+                }
+                for n in reversed(engine.notifier.sent[-15:])
+            ]
+
+            ledger_rows = [
+                {
+                    "entry_id": e.entry_id,
+                    "entry_type": e.entry_type.value,
+                    "amount": float(e.amount),
+                    "balance_after": float(e.balance_after),
+                    "reference_id": e.reference_id,
+                    "metadata": e.metadata,
+                    "created_at": e.created_at.isoformat(),
+                }
+                for e in reversed(wallet.ledger[-25:])
+            ]
+
+            prompt_rows = [
+                self._serialize_prompt(p)
+                for p in reversed(self.prompts_by_user.get(user.user_id, [])[-20:])
+            ]
+
+            kyc_verified = user.kyc_status == KycStatus.VERIFIED
+            wallet_funded = wallet.total_balance > 0
+            bot_allocated = wallet.allocated_capital > 0
+            bot_active = engine.state in {BotState.ACTIVE, BotState.PAUSED_NEWS, BotState.PAUSED_SESSION}
+
+            if not kyc_verified:
+                current_step = 2
+            elif not wallet_funded:
+                current_step = 3
+            elif not bot_active:
+                current_step = 4
+            else:
+                current_step = 5
+
+            return {
+                "timestamp": now.isoformat(),
+                "step_counter": self.step_counter,
+                "user": UserAuthKycService.serialize_user(user),
+                "onboarding": {
+                    "registered": True,
+                    "kyc_verified": kyc_verified,
+                    "wallet_funded": wallet_funded,
+                    "bot_allocated": bot_allocated,
+                    "bot_active": bot_active,
+                    "current_step": current_step,
+                },
+                "bot": {
+                    "bot_id": engine.config.bot_id,
+                    "state": engine.state.value,
+                    "magic_number": engine.config.magic_number,
+                    "target_pairs": list(engine.config.target_pairs),
+                    "available_pairs": list(self.pairs),
+                    "lot_tier": engine.config.lot_tier.value,
+                    "risk_per_trade_pct": round(engine.config.risk_per_trade_pct * 100, 2),
+                    "max_daily_drawdown_pct": round(engine.config.max_daily_drawdown_pct * 100, 2),
+                    "sl_pips": engine.config.sl_pips,
+                    "tp_pips": engine.config.tp_pips,
+                    "max_spread_pips": engine.config.max_spread_pips,
+                    "news_blackout_minutes": engine.config.news_blackout_minutes,
+                    "sentiment_mode": engine.config.sentiment_mode.value,
+                    "daily_realized_pnl": float(engine.drawdown_guard.daily_realized_pnl),
+                    "floating_pnl": float(floating_total),
+                },
+                "simulation": {
+                    "news_blackout_enabled": self.news_blackout_enabled,
+                    "wide_spread_enabled": self.wide_spread_enabled,
+                },
+                "wallet": {
+                    "wallet_id": wallet.wallet_id,
+                    "currency": wallet.currency,
+                    "total_balance": float(wallet.total_balance),
+                    "allocated_capital": float(wallet.allocated_capital),
+                    "locked_margin": float(wallet.locked_margin),
+                    "available_for_withdrawal": float(wallet.available_for_withdrawal),
+                    "free_margin_in_pool": float(wallet.free_margin_in_pool),
+                    "ledger": ledger_rows,
+                },
+                "prompts": prompt_rows,
+                "currency_strength": strength_scores,
+                "markets": market_rows,
+                "open_positions": open_rows,
+                "closed_trades": closed_rows,
+                "audit_logs": audit_rows,
+                "notifications": notifications,
+            }
+
+
+# Backwards-compatible alias
+LiveSimulationRuntime = MultiUserTradingRuntime
+
+
+def create_handler(runtime: MultiUserTradingRuntime):
+    class DashboardHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return  # Keep stdout clean
+
+        def _extract_token(self) -> str | None:
+            auth_header = self.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                return auth_header[7:].strip()
+            cookie_header = self.headers.get("Cookie", "")
+            if cookie_header:
+                cookie = SimpleCookie()
+                cookie.load(cookie_header)
+                morsel = cookie.get(SESSION_COOKIE_NAME)
+                if morsel is not None:
+                    return morsel.value
+            return None
+
+        def _require_user(self) -> UserAccount:
+            token = self._extract_token()
+            user = runtime.auth_service.get_user_by_token(token)
+            if user is None:
+                raise AuthenticationError("Please sign in or register an account to continue.")
+            return user
+
+        def _send_json(
+            self,
+            payload: dict[str, Any],
+            status: int = HTTPStatus.OK,
+            set_cookie: str | None = None,
+        ) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if set_cookie is not None:
+                self.send_header("Set-Cookie", set_cookie)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        def _session_cookie(self, token: str) -> str:
+            max_age = UserAuthKycService.SESSION_TTL_DAYS * 86400
+            return f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+
+        def _clear_session_cookie(self) -> str:
+            return f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+
+        def do_GET(self) -> None:
+            try:
+                if self.path == "/" or self.path.startswith("/?"):
+                    html_path = STATIC_DIR / "index.html"
+                    body = html_path.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if self.path == "/schema" or self.path.startswith("/schema?"):
+                    html_path = STATIC_DIR / "schema.html"
+                    body = html_path.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if self.path == "/api/schema":
+                    with runtime.lock:
+                        pg_schema = parse_postgres_migrations()
+                        sqlite_schema = inspect_sqlite_schema(
+                            runtime.store._conn if runtime.store is not None else None,
+                            runtime.store.db_path if runtime.store is not None else ":memory:",
+                        )
+                    self._send_json({"postgres": pg_schema, "sqlite": sqlite_schema})
+                    return
+
+                if self.path == "/api/auth/me":
+                    token = self._extract_token()
+                    user = runtime.auth_service.get_user_by_token(token)
+                    if user is None:
+                        self._send_json({"authenticated": False})
+                        return
+                    self._send_json(
+                        {
+                            "authenticated": True,
+                            "user": UserAuthKycService.serialize_user(user),
+                        }
+                    )
+                    return
+
+                if self.path == "/api/state":
+                    user = self._require_user()
+                    self._send_json(runtime.get_snapshot(user))
+                    return
+
+                self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
+            except AuthenticationError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.UNAUTHORIZED)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_POST(self) -> None:
+            try:
+                data = self._read_json()
+
+                # Public auth endpoints
+                if self.path == "/api/auth/register":
+                    user, token = runtime.register_user(
+                        email=str(data.get("email", "")),
+                        full_name=str(data.get("full_name", "")),
+                        password=str(data.get("password", "")),
+                        accept_risk_disclosure=bool(data.get("accept_risk_disclosure", False)),
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "token": token,
+                            "user": UserAuthKycService.serialize_user(user),
+                            "message": "Registration successful! Complete KYC verification to fund your wallet and trade.",
+                        },
+                        status=HTTPStatus.CREATED,
+                        set_cookie=self._session_cookie(token),
+                    )
+                    return
+
+                if self.path == "/api/auth/login":
+                    user, token = runtime.login_user(
+                        email=str(data.get("email", "")),
+                        password=str(data.get("password", "")),
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "token": token,
+                            "user": UserAuthKycService.serialize_user(user),
+                        },
+                        set_cookie=self._session_cookie(token),
+                    )
+                    return
+
+                if self.path == "/api/auth/logout":
+                    runtime.logout_user(self._extract_token())
+                    self._send_json({"ok": True}, set_cookie=self._clear_session_cookie())
+                    return
+
+                # Authenticated endpoints
+                user = self._require_user()
+
+                if self.path == "/api/kyc/submit":
+                    updated = runtime.submit_kyc(
+                        user=user,
+                        document_type=str(data.get("document_type", "")),
+                        document_number=str(data.get("document_number", "")),
+                        country=str(data.get("country", "")),
+                        date_of_birth=str(data.get("date_of_birth", "")),
+                        residential_address=str(data.get("residential_address", "")),
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "user": UserAuthKycService.serialize_user(updated),
+                            "message": "KYC verified! You can now fund your wallet and prompt the bot to trade.",
+                        }
+                    )
+                    return
+
+                if self.path == "/api/wallet/deposit":
+                    amount = Decimal(str(data.get("amount", "0")))
+                    method = str(data.get("method", "CARD"))
+                    res = runtime.deposit_wallet(user, amount, method)
+                    self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/wallet/withdraw":
+                    amount = Decimal(str(data.get("amount", "0")))
+                    res = runtime.withdraw_wallet(user, amount)
+                    self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/wallet/allocate":
+                    amount = Decimal(str(data.get("amount", "0")))
+                    res = runtime.allocate_to_bot(user, amount)
+                    self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/wallet/deallocate":
+                    raw_amt = data.get("amount")
+                    amt = Decimal(str(raw_amt)) if raw_amt not in (None, "") else None
+                    res = runtime.deallocate_from_bot(user, amt)
+                    self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/bot/prompt":
+                    prompt_text = str(data.get("prompt", ""))
+                    raw_alloc = data.get("allocate_amount")
+                    explicit_alloc = Decimal(str(raw_alloc)) if raw_alloc not in (None, "") else None
+                    res = runtime.prompt_bot(user, prompt_text, explicit_alloc)
+                    self._send_json(res)
+                    return
+
+                if self.path == "/api/bot/start":
+                    state = runtime.start_bot(user)
+                    self._send_json({"ok": True, "state": state})
+                    return
+
+                if self.path == "/api/bot/pause":
+                    state = runtime.pause_bot(user)
+                    self._send_json({"ok": True, "state": state})
+                    return
+
+                if self.path == "/api/bot/emergency-stop":
+                    state, closed_count = runtime.emergency_stop_bot(user)
+                    self._send_json({"ok": True, "state": state, "closed": closed_count})
+                    return
+
+                if self.path == "/api/bot/config":
+                    runtime.update_bot_config(user, data)
+                    self._send_json({"ok": True})
+                    return
+
+                if self.path == "/api/sim/toggle-news":
+                    with runtime.lock:
+                        runtime.news_blackout_enabled = not runtime.news_blackout_enabled
+                        runtime.tick_once()
+                        enabled = runtime.news_blackout_enabled
+                    self._send_json({"ok": True, "news_blackout_enabled": enabled})
+                    return
+
+                if self.path == "/api/sim/toggle-spread":
+                    with runtime.lock:
+                        runtime.wide_spread_enabled = not runtime.wide_spread_enabled
+                        runtime.tick_once()
+                        enabled = runtime.wide_spread_enabled
+                    self._send_json({"ok": True, "wide_spread_enabled": enabled})
+                    return
+
+                if self.path == "/api/sim/step":
+                    runtime.tick_once()
+                    self._send_json({"ok": True})
+                    return
+
+                self._send_json({"error": "Endpoint not found"}, status=HTTPStatus.NOT_FOUND)
+            except AuthenticationError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.UNAUTHORIZED)
+            except KycRequiredError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN)
+            except (RegistrationError, ValueError, InvalidOperation, InsufficientFundsError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    return DashboardHandler
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8765, db_path: str | Path = DEFAULT_DB_PATH) -> None:
+    runtime = MultiUserTradingRuntime(db_path=db_path)
+
+    def _sim_loop() -> None:
+        while True:
+            time.sleep(2.5)
+            runtime.tick_once()
+
+    thread = threading.Thread(target=_sim_loop, daemon=True)
+    thread.start()
+
+    server = ThreadingHTTPServer((host, port), create_handler(runtime))
+    print(f"Forex Bot Platform Dashboard running at http://{host}:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    run_server()

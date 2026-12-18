@@ -1,0 +1,1601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forex Bot Platform — Register, KYC, Wallet &amp; AI Trading Terminal</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-alt: #182133;
+      --border: #243047;
+      --text: #e6edf7;
+      --muted: #8fa0bd;
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.15);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --blue: #3b82f6;
+      --blue-soft: rgba(59, 130, 246, 0.16);
+      --purple: #a855f7;
+      --purple-soft: rgba(168, 85, 247, 0.16);
+      --radius: 12px;
+      --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .hidden { display: none !important; }
+
+    /* Auth Gate Screen */
+    .auth-shell {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 28px 18px;
+      background:
+        radial-gradient(circle at 18% 15%, rgba(34, 197, 94, 0.12), transparent 36%),
+        radial-gradient(circle at 82% 85%, rgba(59, 130, 246, 0.12), transparent 40%),
+        var(--bg);
+    }
+
+    .auth-grid {
+      width: 100%;
+      max-width: 980px;
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 24px;
+      align-items: stretch;
+    }
+    @media (max-width: 840px) {
+      .auth-grid { grid-template-columns: 1fr; }
+    }
+
+    .hero-panel {
+      background: linear-gradient(155deg, rgba(24, 33, 51, 0.92), rgba(18, 24, 38, 0.98));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .hero-panel h1 {
+      margin: 8px 0 10px;
+      font-size: 1.75rem;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    .hero-panel p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .journey-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .journey-list li {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      background: rgba(11, 15, 23, 0.55);
+      border: 1px solid rgba(36, 48, 71, 0.8);
+      border-radius: 10px;
+      padding: 11px 13px;
+    }
+    .step-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--blue-soft);
+      color: var(--blue);
+      display: grid;
+      place-items: center;
+      font-size: 0.78rem;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .journey-list strong { display: block; font-size: 0.88rem; }
+    .journey-list span { font-size: 0.78rem; color: var(--muted); }
+
+    .auth-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 4px;
+      gap: 4px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 9px 12px;
+      border-radius: 7px;
+      font-weight: 600;
+      font-size: 0.86rem;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--blue);
+      color: #fff;
+    }
+
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .checkbox-row {
+      display: flex;
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 9px;
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+    .checkbox-row input {
+      width: auto;
+      margin-top: 3px;
+    }
+
+    /* App Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 24px;
+      background: rgba(11, 15, 23, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.08rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand .sub {
+      color: var(--muted);
+      font-size: 0.76rem;
+    }
+
+    .user-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-size: 0.78rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .badge.ACTIVE, .badge.BUY, .badge.UPTREND, .badge.VERIFIED, .badge.DEPOSIT, .badge.START_TRADING {
+      background: var(--green-soft); color: var(--green);
+    }
+    .badge.PAUSED_GRACEFUL, .badge.PAUSED_NEWS, .badge.PAUSED_SESSION, .badge.HOLD_NEUTRAL,
+    .badge.SIDEWAYS, .badge.BLOCKED_NEWS, .badge.BLOCKED_SPREAD, .badge.PENDING, .badge.UNVERIFIED, .badge.PAUSE {
+      background: var(--amber-soft); color: var(--amber);
+    }
+    .badge.STOPPED_RISK_LIMIT, .badge.EMERGENCY_CLOSING, .badge.ERROR_DISCONNECTED,
+    .badge.SELL, .badge.DOWNTREND, .badge.BLOCKED_DRAWDOWN, .badge.REJECTED, .badge.EMERGENCY_STOP, .badge.WITHDRAWAL_SETTLED {
+      background: var(--red-soft); color: var(--red);
+    }
+    .badge.IDLE, .badge.SKIP_NO_SIGNAL, .badge.BLOCKED_MAX_POSITIONS, .badge.BOT_ALLOCATE, .badge.BOT_DEALLOCATE, .badge.DEALLOCATE {
+      background: var(--blue-soft); color: var(--blue);
+    }
+    .badge.MARGIN_LOCK, .badge.MARGIN_RELEASE, .badge.REALIZED_PNL {
+      background: var(--purple-soft); color: var(--purple);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 8px;
+      font-size: 0.81rem;
+      font-weight: 600;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.05s ease, opacity 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: #212d45; border-color: #36486b; }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: #16a34a; border-color: #16a34a; color: #fff; }
+    button.primary:hover:not(:disabled) { background: #15803d; }
+    button.blue { background: #2563eb; border-color: #2563eb; color: #fff; }
+    button.blue:hover:not(:disabled) { background: #1d4ed8; }
+    button.warn { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.45); color: #fbbf24; }
+    button.danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+    button.danger:hover:not(:disabled) { background: #b91c1c; }
+    button.toggled { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+    button.chip {
+      padding: 5px 10px;
+      font-size: 0.75rem;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.1);
+      border-color: rgba(59, 130, 246, 0.3);
+      color: #93c5fd;
+    }
+
+    main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 18px 24px 52px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .toast {
+      display: none;
+      padding: 11px 14px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+    .toast.show { display: block; }
+    .toast.error { border-color: var(--red); background: var(--red-soft); color: #fecaca; }
+    .toast.ok { border-color: var(--green); background: var(--green-soft); color: #bbf7d0; }
+
+    /* Stepper */
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 820px) {
+      .stepper { grid-template-columns: repeat(2, 1fr); }
+    }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .step-card.done { border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.06); }
+    .step-card.current { border-color: var(--blue); box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.35); }
+    .step-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: var(--surface-alt);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .step-card.done .step-icon { background: var(--green-soft); color: var(--green); }
+    .step-card.current .step-icon { background: var(--blue-soft); color: var(--blue); }
+    .step-meta strong { display: block; font-size: 0.84rem; }
+    .step-meta span { font-size: 0.74rem; color: var(--muted); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .card.highlight {
+      border-color: rgba(59, 130, 246, 0.55);
+      background: linear-gradient(180deg, rgba(24, 33, 51, 0.7), var(--surface));
+    }
+    .card.kyc-banner {
+      border-color: rgba(245, 158, 11, 0.6);
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.08), var(--surface));
+    }
+
+    .kpi-label {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .kpi-value {
+      font-size: 1.42rem;
+      font-weight: 700;
+      margin-top: 6px;
+    }
+    .kpi-sub {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 18px;
+    }
+    .two-col-even {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 1040px) {
+      .two-col, .two-col-even { grid-template-columns: 1fr; }
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .section-hint {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .lock-notice {
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      font-size: 0.8rem;
+      margin-bottom: 12px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .form-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 640px) {
+      .form-grid, .form-grid-3 { grid-template-columns: 1fr; }
+    }
+    .span-2 { grid-column: span 2; }
+    @media (max-width: 640px) { .span-2 { grid-column: span 1; } }
+
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    input, select, textarea {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.85rem;
+      font-family: var(--font-sans);
+      width: 100%;
+    }
+    textarea {
+      resize: vertical;
+      min-height: 76px;
+    }
+
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 8px 0 10px;
+    }
+
+    .inline-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    th {
+      text-align: left;
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 9px 10px;
+      border-bottom: 1px solid rgba(36, 48, 71, 0.55);
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    .strength-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .strength-row {
+      display: grid;
+      grid-template-columns: 44px 1fr 72px;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.82rem;
+    }
+    .bar-track {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+
+    .sent-bar {
+      display: flex;
+      height: 8px;
+      width: 92px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--surface-alt);
+    }
+    .sent-long { background: var(--green); }
+    .sent-short { background: var(--red); }
+
+    .feed {
+      max-height: 280px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .feed-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 0.8rem;
+    }
+    .feed-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .feed-reason { color: #cbd5e1; }
+    .feed-meta { color: var(--muted); font-size: 0.73rem; margin-top: 4px; }
+
+    .pair-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .pair-check {
+      display: inline-flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.76rem;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .pair-check input { width: auto; margin: 0; }
+
+    dialog {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--red);
+      border-radius: var(--radius);
+      padding: 20px;
+      max-width: 420px;
+      width: calc(100% - 32px);
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.72); }
+    .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 18px;
+    }
+  </style>
+</head>
+<body>
+  <!-- ===================================================================== -->
+  <!-- AUTH GATE (REGISTER / SIGN IN)                                        -->
+  <!-- ===================================================================== -->
+  <section id="auth-view" class="auth-shell">
+    <div class="auth-grid">
+      <div class="hero-panel">
+        <div>
+          <span class="badge ACTIVE"><span class="dot"></span>Big 8 Majors • Risk-Guarded Automation</span>
+          <h1>Forex Bot Platform</h1>
+          <p>
+            Create your trader account, verify KYC identity, fund your segregated USD wallet,
+            and prompt your personal Forex bot to trade automatically using your wallet funds.
+          </p>
+        </div>
+
+        <ol class="journey-list">
+          <li>
+            <span class="step-num">1</span>
+            <div>
+              <strong>Register Account</strong>
+              <span>Instant personal USD double-entry wallet &amp; isolated bot magic number.</span>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">2</span>
+            <div>
+              <strong>Complete KYC Verification</strong>
+              <span>Submit government ID, country, DOB (18+), and address for instant automated check.</span>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">3</span>
+            <div>
+              <strong>Fund Your Wallet</strong>
+              <span>Deposit USD with immutable ledger tracking and margin-protected withdrawals.</span>
+            </div>
+          </li>
+          <li>
+            <span class="step-num">4</span>
+            <div>
+              <strong>Prompt Bot to Trade</strong>
+              <span>Instruct the bot in plain English with your desired capital, pairs, and risk rules.</span>
+            </div>
+          </li>
+        </ol>
+
+        <div>
+          <a href="/schema" style="display:inline-flex;align-items:center;gap:6px;color:#93c5fd;text-decoration:none;font-size:0.83rem;font-weight:600;">
+            Inspect Database Schema &amp; ER Diagram →
+          </a>
+        </div>
+      </div>
+
+      <div class="auth-card">
+        <div class="tabs" role="tablist" aria-label="Account access">
+          <button id="tab-register" type="button" class="tab-btn active" role="tab" aria-selected="true" onclick="switchAuthTab('register')">
+            Register Account
+          </button>
+          <button id="tab-login" type="button" class="tab-btn" role="tab" aria-selected="false" onclick="switchAuthTab('login')">
+            Sign In
+          </button>
+        </div>
+
+        <div id="auth-toast" class="toast" role="alert" aria-live="polite"></div>
+
+        <!-- Register Form -->
+        <form id="register-form" class="auth-form" onsubmit="handleRegister(event)">
+          <label>Full Legal Name
+            <input id="reg-name" type="text" autocomplete="name" placeholder="e.g. Alex Morgan" minlength="2" required />
+          </label>
+          <label>Email Address
+            <input id="reg-email" type="email" autocomplete="email" placeholder="alex@example.com" required />
+          </label>
+          <label>Password (min 8 characters)
+            <input id="reg-password" type="password" autocomplete="new-password" placeholder="Create a strong password" minlength="8" required />
+          </label>
+          <label class="checkbox-row">
+            <input id="reg-risk" type="checkbox" required />
+            <span>I acknowledge Forex trading carries risk and agree to enforced stop-loss &amp; daily drawdown guardrails.</span>
+          </label>
+          <button type="submit" class="primary" style="padding:10px 14px;font-size:0.88rem;">
+            Create Account &amp; Continue to KYC
+          </button>
+        </form>
+
+        <!-- Login Form -->
+        <form id="login-form" class="auth-form hidden" onsubmit="handleLogin(event)">
+          <label>Email Address
+            <input id="login-email" type="email" autocomplete="email" placeholder="alex@example.com" required />
+          </label>
+          <label>Password
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="Your password" required />
+          </label>
+          <button type="submit" class="blue" style="padding:10px 14px;font-size:0.88rem;">
+            Sign In to Trading Terminal
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- AUTHENTICATED TRADING TERMINAL                                        -->
+  <!-- ===================================================================== -->
+  <div id="app-view" class="hidden">
+    <header>
+      <div class="brand">
+        <div>
+          <h1>Forex Bot Platform</h1>
+          <div class="sub mono">Paper Broker • Magic #<span id="magic-num">—</span> • Big 8 Majors</div>
+        </div>
+        <span id="bot-state-badge" class="badge IDLE"><span class="dot"></span><span id="bot-state-text">IDLE</span></span>
+        <span class="user-pill">
+          <strong id="hdr-user-name">—</strong>
+          <span id="hdr-kyc-badge" class="badge UNVERIFIED">UNVERIFIED</span>
+        </span>
+      </div>
+
+      <div class="controls">
+        <button id="btn-start" class="primary" onclick="postAction('/api/bot/start')">Start / Resume</button>
+        <button id="btn-pause" class="warn" onclick="postAction('/api/bot/pause')">Graceful Pause</button>
+        <button id="btn-panic" class="danger" onclick="document.getElementById('panic-dialog').showModal()">Panic Button</button>
+        <button id="btn-news" onclick="postAction('/api/sim/toggle-news')">Simulate NFP News</button>
+        <button id="btn-spread" onclick="postAction('/api/sim/toggle-spread')">Simulate Wide Spread</button>
+        <button onclick="postAction('/api/sim/step')">Step Tick</button>
+        <button onclick="window.location.href='/schema'">DB Schema</button>
+        <button onclick="handleLogout()">Sign Out</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+      <!-- 4-Step Onboarding Progress -->
+      <section class="stepper" aria-label="Onboarding progress">
+        <div id="step-1" class="step-card done">
+          <div class="step-icon">✓</div>
+          <div class="step-meta">
+            <strong>1. Registered</strong>
+            <span id="step-1-sub">Account &amp; wallet ready</span>
+          </div>
+        </div>
+        <div id="step-2" class="step-card">
+          <div class="step-icon" id="step-2-icon">2</div>
+          <div class="step-meta">
+            <strong>2. KYC Verification</strong>
+            <span id="step-2-sub">Submit ID to unlock funding</span>
+          </div>
+        </div>
+        <div id="step-3" class="step-card">
+          <div class="step-icon" id="step-3-icon">3</div>
+          <div class="step-meta">
+            <strong>3. Fund Wallet</strong>
+            <span id="step-3-sub">Deposit USD trading funds</span>
+          </div>
+        </div>
+        <div id="step-4" class="step-card">
+          <div class="step-icon" id="step-4-icon">4</div>
+          <div class="step-meta">
+            <strong>4. Prompt Bot to Trade</strong>
+            <span id="step-4-sub">Allocate funds &amp; launch bot</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 2: KYC Verification Panel (prominent until verified) -->
+      <section id="kyc-section" class="card kyc-banner">
+        <h2>
+          <span>Step 2: Complete KYC Identity Verification</span>
+          <span id="kyc-status-badge" class="badge UNVERIFIED">UNVERIFIED</span>
+        </h2>
+        <p style="margin:0 0 14px;font-size:0.84rem;color:#cbd5e1;">
+          Regulatory compliance requires KYC verification before you can deposit USD into your wallet or prompt the trading bot.
+        </p>
+        <form id="kyc-form" class="form-grid-3" onsubmit="submitKyc(event)">
+          <label>Government ID Type
+            <select id="kyc-doc-type" required>
+              <option value="PASSPORT">International Passport</option>
+              <option value="NATIONAL_ID">National ID Card</option>
+              <option value="DRIVERS_LICENSE">Driver's License</option>
+            </select>
+          </label>
+          <label>Document Number
+            <input id="kyc-doc-num" type="text" placeholder="e.g. A12345678" minlength="5" maxlength="32" required />
+          </label>
+          <label>Country of Residence
+            <input id="kyc-country" type="text" autocomplete="country-name" placeholder="e.g. United Kingdom" minlength="2" required />
+          </label>
+          <label>Date of Birth (18+)
+            <input id="kyc-dob" type="date" autocomplete="bday" required />
+          </label>
+          <label class="span-2">Residential Address
+            <input id="kyc-address" type="text" autocomplete="street-address" placeholder="Full street address, city, postal code" minlength="8" required />
+          </label>
+          <div style="display:flex;align-items:flex-end;">
+            <button type="submit" class="primary" style="width:100%;">Submit &amp; Verify KYC</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Verified KYC Summary Bar -->
+      <section id="kyc-verified-bar" class="card hidden" style="padding:12px 16px;border-color:rgba(34,197,94,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:0.82rem;">
+          <div>
+            <span class="badge VERIFIED" style="margin-right:8px;">KYC VERIFIED</span>
+            <span id="kyc-verified-meta" style="color:#cbd5e1;">Identity verified.</span>
+          </div>
+          <span class="mono" style="color:var(--muted);font-size:0.75rem;" id="kyc-verified-time"></span>
+        </div>
+      </section>
+
+      <!-- Wallet & Daily Risk KPIs -->
+      <section class="kpi-grid" aria-label="Wallet and PnL overview">
+        <div class="card">
+          <div class="kpi-label">Total Wallet Balance</div>
+          <div class="kpi-value mono" id="kpi-total">$0.00</div>
+          <div class="kpi-sub">Double-entry USD ledger</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Allocated Bot Capital</div>
+          <div class="kpi-value mono" id="kpi-allocated">$0.00</div>
+          <div class="kpi-sub">Active bot trading pool</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Locked Margin</div>
+          <div class="kpi-value mono" id="kpi-margin">$0.00</div>
+          <div class="kpi-sub" id="kpi-free-margin">Free margin: $0.00</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Withdrawable Balance</div>
+          <div class="kpi-value mono" id="kpi-withdrawable">$0.00</div>
+          <div class="kpi-sub">Available for bot or withdrawal</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Daily PnL (Realized + Open)</div>
+          <div class="kpi-value mono" id="kpi-pnl">$0.00</div>
+          <div class="kpi-sub" id="kpi-dd-limit">Kill-switch limit: -5.0%</div>
+        </div>
+      </section>
+
+      <!-- Step 3 (Wallet Funding) + Step 4 (Prompt Bot to Trade) -->
+      <section class="two-col-even">
+        <!-- Prompt Bot Console -->
+        <div class="card highlight">
+          <h2>
+            <span>Step 4: Prompt Bot to Trade With Wallet Funds</span>
+            <span class="section-hint">Natural-language trading command</span>
+          </h2>
+          <div id="prompt-kyc-lock" class="lock-notice hidden">
+            Complete KYC verification above and deposit USD into your wallet to prompt the bot.
+          </div>
+
+          <form id="prompt-form" onsubmit="submitBotPrompt(event)">
+            <label>Instruct your Forex Bot (capital, pairs, risk %, SL/TP, sentiment, or pause/stop)
+              <textarea
+                id="bot-prompt-input"
+                placeholder="e.g. Trade $500 from my wallet on EUR/USD and GBP/USD conservatively with 1% risk per trade and 20 pip SL / 45 pip TP"
+                required
+              ></textarea>
+            </label>
+
+            <div class="chip-row" aria-label="Example bot prompts">
+              <button type="button" class="chip" onclick="fillPrompt('Trade $500 from my wallet on EUR/USD and GBP/USD conservatively with 1% risk per trade')">Conservative $500</button>
+              <button type="button" class="chip" onclick="fillPrompt('Allocate 50% of my wallet and trade EUR/USD, GBP/USD, USD/JPY balanced')">50% Wallet Balanced</button>
+              <button type="button" class="chip" onclick="fillPrompt('Trade all my funds on all majors with contrarian sentiment, 20 pip SL and 50 pip TP')">All Funds Contrarian</button>
+              <button type="button" class="chip" onclick="fillPrompt('Pause trading')">Pause Bot</button>
+              <button type="button" class="chip" onclick="fillPrompt('Release free funds back to wallet')">Release Free Funds</button>
+            </div>
+
+            <div class="inline-row">
+              <label style="flex:1;min-width:150px;">Optional Explicit Allocation (USD)
+                <input id="prompt-alloc-amt" type="number" min="1" step="10" placeholder="Auto from prompt or wallet" />
+              </label>
+              <div style="display:flex;align-items:flex-end;padding-top:18px;">
+                <button id="btn-prompt-submit" type="submit" class="primary" style="padding:10px 18px;">
+                  Prompt Bot to Trade
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div style="margin-top:14px;">
+            <div class="kpi-label" style="margin-bottom:8px;">Recent Prompt Instructions &amp; Receipts</div>
+            <div id="prompt-feed" class="feed" style="max-height:175px;"></div>
+          </div>
+        </div>
+
+        <!-- Wallet Funding & Capital Allocation -->
+        <div class="card">
+          <h2>
+            <span>Step 3: Fund Wallet &amp; Manage Bot Pool</span>
+            <span class="section-hint mono" id="wallet-id-hint">—</span>
+          </h2>
+          <div id="wallet-kyc-lock" class="lock-notice hidden">
+            Wallet deposits, withdrawals, and bot allocations unlock once your KYC is VERIFIED.
+          </div>
+
+          <div class="form-grid">
+            <label>Amount (USD)
+              <input id="wallet-amt" type="number" value="1000" min="10" step="10" />
+            </label>
+            <label>Funding Method
+              <select id="wallet-method">
+                <option value="CARD">Debit / Credit Card (Instant)</option>
+                <option value="BANK_TRANSFER">Bank Transfer (ACH / SEPA)</option>
+                <option value="PAYSTACK">Paystack Instant Checkout</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="chip-row">
+            <button type="button" class="chip" onclick="setWalletAmt(100)">+$100</button>
+            <button type="button" class="chip" onclick="setWalletAmt(500)">+$500</button>
+            <button type="button" class="chip" onclick="setWalletAmt(1000)">+$1,000</button>
+            <button type="button" class="chip" onclick="setWalletAmt(2500)">+$2,500</button>
+          </div>
+
+          <div class="inline-row" style="margin-bottom:14px;">
+            <button id="btn-deposit" class="primary" onclick="walletDeposit()">Deposit to Wallet</button>
+            <button id="btn-withdraw" onclick="walletOp('/api/wallet/withdraw')">Withdraw USD</button>
+          </div>
+
+          <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:14px;">
+            <div class="kpi-label" style="margin-bottom:8px;">Direct Bot Capital Allocation</div>
+            <div class="inline-row">
+              <input id="alloc-amt" type="number" value="500" min="10" step="10" style="width:120px;" aria-label="Allocation amount USD" />
+              <button id="btn-allocate" class="blue" onclick="allocatePool()">Allocate to Bot</button>
+              <button id="btn-deallocate" onclick="deallocatePool()">Release Free Pool</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px;">Wallet Double-Entry Ledger</div>
+            <div class="table-wrap" style="max-height:175px;overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Amount</th>
+                    <th>Balance</th>
+                    <th>Ref</th>
+                  </tr>
+                </thead>
+                <tbody id="ledger-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Market Scanner + Currency Strength -->
+      <section class="two-col">
+        <div class="card">
+          <h2>
+            Live Major Pairs &amp; Indicators
+            <span class="section-hint mono" id="tick-clock">Tick #0</span>
+          </h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pair</th>
+                  <th>Bid / Ask</th>
+                  <th>Spread</th>
+                  <th>Trend State</th>
+                  <th>ADX / RSI</th>
+                  <th>Retail Sentiment</th>
+                </tr>
+              </thead>
+              <tbody id="markets-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>
+            Currency Strength Meter
+            <span class="section-hint">Big 8 Majors</span>
+          </h2>
+          <div id="strength-list" class="strength-list"></div>
+        </div>
+      </section>
+
+      <!-- Open Positions + Guardrails Config -->
+      <section class="two-col">
+        <div class="card">
+          <h2>
+            Open Positions
+            <span class="section-hint" id="open-count">0 active</span>
+          </h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pair</th>
+                  <th>Side</th>
+                  <th>Lots</th>
+                  <th>Entry</th>
+                  <th>Current</th>
+                  <th>SL / TP</th>
+                  <th>Floating PnL</th>
+                </tr>
+              </thead>
+              <tbody id="positions-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Risk Guardrails &amp; Target Pairs</h2>
+          <form id="config-form" class="form-grid" onsubmit="saveConfig(event)">
+            <label>Lot Tier
+              <select id="cfg-tier">
+                <option value="MICRO">MICRO (~$0.10/pip)</option>
+                <option value="MINI">MINI (~$1.00/pip)</option>
+                <option value="STANDARD">STANDARD (~$10/pip)</option>
+              </select>
+            </label>
+            <label>Sentiment Mode
+              <select id="cfg-sentiment">
+                <option value="FOLLOW_MAJORITY">Follow Majority</option>
+                <option value="CONTRARIAN">Contrarian</option>
+              </select>
+            </label>
+            <label>Risk / Trade (%)
+              <input id="cfg-risk" type="number" step="0.1" min="0.1" max="5" />
+            </label>
+            <label>Daily Drawdown Limit (%)
+              <input id="cfg-dd" type="number" step="0.5" min="1" max="25" />
+            </label>
+            <label>Stop-Loss (Pips)
+              <input id="cfg-sl" type="number" step="1" min="5" max="200" />
+            </label>
+            <label>Take-Profit (Pips)
+              <input id="cfg-tp" type="number" step="1" min="5" max="400" />
+            </label>
+            <label>Max Spread (Pips)
+              <input id="cfg-spread" type="number" step="0.1" min="0.5" max="15" />
+            </label>
+            <div style="display:flex;align-items:flex-end;">
+              <button id="btn-save-cfg" type="submit" class="primary" style="width:100%;">Apply Guardrails</button>
+            </div>
+            <div class="span-2">
+              <div class="kpi-label" style="margin-bottom:4px;">Active Currency Pairs</div>
+              <div id="cfg-pairs" class="pair-checks"></div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Audit Logs + Closed Trades & Alerts -->
+      <section class="two-col">
+        <div class="card">
+          <h2>
+            Immutable Decision Audit Log
+            <span class="section-hint">Exact indicator state per tick</span>
+          </h2>
+          <div id="audit-feed" class="feed"></div>
+        </div>
+
+        <div class="card">
+          <h2>Closed Trades &amp; Alerts</h2>
+          <div class="table-wrap" style="margin-bottom:14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pair</th>
+                  <th>Side</th>
+                  <th>Reason</th>
+                  <th>Realized PnL</th>
+                </tr>
+              </thead>
+              <tbody id="closed-body"></tbody>
+            </table>
+          </div>
+          <div id="notif-feed" class="feed" style="max-height:150px;"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="panic-dialog">
+    <h2 style="color:var(--red);margin-bottom:8px;">Confirm Emergency Stop</h2>
+    <p style="margin:0;font-size:0.88rem;color:#cbd5e1;">
+      This immediately closes all open positions at market price, releases locked margin back to your wallet, and sets the bot to <strong>IDLE</strong>.
+    </p>
+    <div class="dialog-actions">
+      <button onclick="document.getElementById('panic-dialog').close()">Cancel</button>
+      <button class="danger" onclick="confirmPanic()">Close All Positions Now</button>
+    </div>
+  </dialog>
+
+  <script>
+    let configInitialized = false;
+    let pollTimer = null;
+
+    function escHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function fmtMoney(v) {
+      const sign = v < 0 ? "-" : "";
+      return `${sign}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+
+    function showToast(msg, isError = false, targetId = "toast") {
+      const el = document.getElementById(targetId);
+      if (!el) return;
+      el.textContent = msg;
+      el.className = `toast show ${isError ? "error" : "ok"}`;
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove("show"), 5000);
+    }
+
+    function switchAuthTab(tab) {
+      const isReg = tab === "register";
+      document.getElementById("register-form").classList.toggle("hidden", !isReg);
+      document.getElementById("login-form").classList.toggle("hidden", isReg);
+      document.getElementById("tab-register").classList.toggle("active", isReg);
+      document.getElementById("tab-register").setAttribute("aria-selected", String(isReg));
+      document.getElementById("tab-login").classList.toggle("active", !isReg);
+      document.getElementById("tab-login").setAttribute("aria-selected", String(!isReg));
+    }
+
+    function showAuthView() {
+      document.getElementById("auth-view").classList.remove("hidden");
+      document.getElementById("app-view").classList.add("hidden");
+      configInitialized = false;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function showAppView() {
+      document.getElementById("auth-view").classList.add("hidden");
+      document.getElementById("app-view").classList.remove("hidden");
+      if (!pollTimer) {
+        pollTimer = setInterval(refresh, 2000);
+      }
+    }
+
+    async function handleRegister(event) {
+      event.preventDefault();
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            full_name: document.getElementById("reg-name").value,
+            email: document.getElementById("reg-email").value,
+            password: document.getElementById("reg-password").value,
+            accept_risk_disclosure: document.getElementById("reg-risk").checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "Registration failed", true, "auth-toast");
+          return;
+        }
+        showAppView();
+        showToast(data.message || "Registration successful! Complete KYC to continue.");
+        await refresh();
+      } catch (e) {
+        showToast(String(e), true, "auth-toast");
+      }
+    }
+
+    async function handleLogin(event) {
+      event.preventDefault();
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("login-email").value,
+            password: document.getElementById("login-password").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "Sign in failed", true, "auth-toast");
+          return;
+        }
+        showAppView();
+        showToast(`Welcome back, ${data.user.full_name}!`);
+        await refresh();
+      } catch (e) {
+        showToast(String(e), true, "auth-toast");
+      }
+    }
+
+    async function handleLogout() {
+      await fetch("/api/auth/logout", { method: "POST" });
+      showAuthView();
+      showToast("Signed out.", false, "auth-toast");
+    }
+
+    async function postAction(url, body = {}, successMsg = null) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (res.status === 401) {
+          showAuthView();
+          showToast(data.error || "Session expired. Please sign in.", true, "auth-toast");
+          return null;
+        }
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "Action failed", true);
+          return null;
+        }
+        showToast(successMsg || data.summary || data.message || `Action completed (${url.split("/").pop()})`);
+        await refresh();
+        return data;
+      } catch (e) {
+        showToast(String(e), true);
+        return null;
+      }
+    }
+
+    async function submitKyc(event) {
+      event.preventDefault();
+      await postAction("/api/kyc/submit", {
+        document_type: document.getElementById("kyc-doc-type").value,
+        document_number: document.getElementById("kyc-doc-num").value,
+        country: document.getElementById("kyc-country").value,
+        date_of_birth: document.getElementById("kyc-dob").value,
+        residential_address: document.getElementById("kyc-address").value,
+      });
+    }
+
+    function setWalletAmt(val) {
+      document.getElementById("wallet-amt").value = val;
+    }
+
+    async function walletDeposit() {
+      const amount = document.getElementById("wallet-amt").value;
+      const method = document.getElementById("wallet-method").value;
+      await postAction(
+        "/api/wallet/deposit",
+        { amount, method },
+        `Deposited $${Number(amount).toLocaleString()} to your wallet.`
+      );
+    }
+
+    async function walletOp(url) {
+      const amount = document.getElementById("wallet-amt").value;
+      await postAction(url, { amount });
+    }
+
+    async function allocatePool() {
+      const amount = document.getElementById("alloc-amt").value;
+      await postAction(
+        "/api/wallet/allocate",
+        { amount },
+        `Allocated $${Number(amount).toLocaleString()} from wallet to bot pool.`
+      );
+    }
+
+    async function deallocatePool() {
+      await postAction("/api/wallet/deallocate", {}, "Released free bot pool capital back to withdrawable balance.");
+    }
+
+    function fillPrompt(text) {
+      document.getElementById("bot-prompt-input").value = text;
+      document.getElementById("bot-prompt-input").focus();
+    }
+
+    async function submitBotPrompt(event) {
+      event.preventDefault();
+      const prompt = document.getElementById("bot-prompt-input").value;
+      const rawAlloc = document.getElementById("prompt-alloc-amt").value;
+      const body = { prompt };
+      if (rawAlloc !== "") {
+        body.allocate_amount = rawAlloc;
+      }
+      const res = await postAction("/api/bot/prompt", body);
+      if (res && res.ok) {
+        document.getElementById("prompt-alloc-amt").value = "";
+        configInitialized = false; // sync updated config fields from prompt
+        await refresh();
+      }
+    }
+
+    async function confirmPanic() {
+      document.getElementById("panic-dialog").close();
+      await postAction("/api/bot/emergency-stop");
+    }
+
+    async function saveConfig(event) {
+      event.preventDefault();
+      const checkedPairs = Array.from(document.querySelectorAll('#cfg-pairs input[type="checkbox"]:checked'))
+        .map(el => el.value);
+      await postAction("/api/bot/config", {
+        target_pairs: checkedPairs,
+        lot_tier: document.getElementById("cfg-tier").value,
+        sentiment_mode: document.getElementById("cfg-sentiment").value,
+        risk_per_trade_pct: parseFloat(document.getElementById("cfg-risk").value),
+        max_daily_drawdown_pct: parseFloat(document.getElementById("cfg-dd").value),
+        sl_pips: parseFloat(document.getElementById("cfg-sl").value),
+        tp_pips: parseFloat(document.getElementById("cfg-tp").value),
+        max_spread_pips: parseFloat(document.getElementById("cfg-spread").value),
+      }, "Risk guardrails & target pairs updated.");
+    }
+
+    function updateStepCard(id, iconId, num, done, current, subText) {
+      const card = document.getElementById(id);
+      card.classList.toggle("done", done);
+      card.classList.toggle("current", !done && current);
+      document.getElementById(iconId).textContent = done ? "✓" : String(num);
+      document.getElementById(`${id}-sub`).textContent = subText;
+    }
+
+    function render(data) {
+      const user = data.user;
+      const ob = data.onboarding;
+      const state = data.bot.state;
+      const kycVerified = user.kyc_verified;
+
+      // Header
+      document.getElementById("magic-num").textContent = data.bot.magic_number;
+      document.getElementById("bot-state-text").textContent = state;
+      document.getElementById("bot-state-badge").className = `badge ${state}`;
+      document.getElementById("hdr-user-name").textContent = user.full_name;
+      const hdrKyc = document.getElementById("hdr-kyc-badge");
+      hdrKyc.textContent = user.kyc_status;
+      hdrKyc.className = `badge ${user.kyc_status}`;
+      document.getElementById("tick-clock").textContent = `Tick #${data.step_counter}`;
+      document.getElementById("wallet-id-hint").textContent = data.wallet.wallet_id;
+
+      // Stepper
+      document.getElementById("step-1-sub").textContent = user.email;
+      updateStepCard(
+        "step-2", "step-2-icon", 2,
+        ob.kyc_verified, ob.current_step === 2,
+        ob.kyc_verified ? "Identity verified" : `Status: ${user.kyc_status}`
+      );
+      updateStepCard(
+        "step-3", "step-3-icon", 3,
+        ob.wallet_funded, ob.current_step === 3,
+        ob.wallet_funded ? `Balance: ${fmtMoney(data.wallet.total_balance)}` : "Deposit USD funds"
+      );
+      updateStepCard(
+        "step-4", "step-4-icon", 4,
+        ob.bot_active, ob.current_step === 4,
+        ob.bot_active ? `Bot ${state} (${fmtMoney(data.wallet.allocated_capital)} pool)` : "Prompt bot to trade"
+      );
+
+      // KYC section visibility & gates
+      document.getElementById("kyc-section").classList.toggle("hidden", kycVerified);
+      document.getElementById("kyc-verified-bar").classList.toggle("hidden", !kycVerified);
+      document.getElementById("kyc-status-badge").textContent = user.kyc_status;
+      document.getElementById("kyc-status-badge").className = `badge ${user.kyc_status}`;
+      if (kycVerified && user.kyc_submission) {
+        const sub = user.kyc_submission;
+        document.getElementById("kyc-verified-meta").textContent =
+          `${sub.document_type} (${sub.document_number_masked}) • ${sub.country} — ${sub.reviewer_notes}`;
+        document.getElementById("kyc-verified-time").textContent =
+          sub.verified_at ? `Verified ${new Date(sub.verified_at).toLocaleString()}` : "";
+      }
+
+      document.getElementById("wallet-kyc-lock").classList.toggle("hidden", kycVerified);
+      document.getElementById("prompt-kyc-lock").classList.toggle("hidden", kycVerified);
+      for (const btnId of [
+        "btn-deposit", "btn-withdraw", "btn-allocate", "btn-deallocate",
+        "btn-prompt-submit", "btn-start", "btn-pause", "btn-panic", "btn-save-cfg"
+      ]) {
+        document.getElementById(btnId).disabled = !kycVerified;
+      }
+
+      // Sim toggles
+      const btnNews = document.getElementById("btn-news");
+      btnNews.classList.toggle("toggled", data.simulation.news_blackout_enabled);
+      btnNews.textContent = data.simulation.news_blackout_enabled ? "NFP Blackout: ON" : "Simulate NFP News";
+
+      const btnSpread = document.getElementById("btn-spread");
+      btnSpread.classList.toggle("toggled", data.simulation.wide_spread_enabled);
+      btnSpread.textContent = data.simulation.wide_spread_enabled ? "Wide Spread: ON" : "Simulate Wide Spread";
+
+      // KPIs
+      document.getElementById("kpi-total").textContent = fmtMoney(data.wallet.total_balance);
+      document.getElementById("kpi-allocated").textContent = fmtMoney(data.wallet.allocated_capital);
+      document.getElementById("kpi-margin").textContent = fmtMoney(data.wallet.locked_margin);
+      document.getElementById("kpi-free-margin").textContent = `Free margin: ${fmtMoney(data.wallet.free_margin_in_pool)}`;
+      document.getElementById("kpi-withdrawable").textContent = fmtMoney(data.wallet.available_for_withdrawal);
+
+      const totalPnl = data.bot.daily_realized_pnl + data.bot.floating_pnl;
+      const pnlEl = document.getElementById("kpi-pnl");
+      pnlEl.textContent = `${totalPnl >= 0 ? "+" : ""}${fmtMoney(totalPnl)}`;
+      pnlEl.className = `kpi-value mono ${totalPnl >= 0 ? "pos" : "neg"}`;
+      document.getElementById("kpi-dd-limit").textContent = `Kill-switch limit: -${data.bot.max_daily_drawdown_pct}%`;
+
+      // Init config inputs once so polling doesn't overwrite user edits
+      if (!configInitialized) {
+        document.getElementById("cfg-tier").value = data.bot.lot_tier;
+        document.getElementById("cfg-sentiment").value = data.bot.sentiment_mode;
+        document.getElementById("cfg-risk").value = data.bot.risk_per_trade_pct;
+        document.getElementById("cfg-dd").value = data.bot.max_daily_drawdown_pct;
+        document.getElementById("cfg-sl").value = data.bot.sl_pips;
+        document.getElementById("cfg-tp").value = data.bot.tp_pips;
+        document.getElementById("cfg-spread").value = data.bot.max_spread_pips;
+        document.getElementById("cfg-pairs").innerHTML = data.bot.available_pairs.map(pair => {
+          const checked = data.bot.target_pairs.includes(pair) ? "checked" : "";
+          return `<label class="pair-check"><input type="checkbox" value="${escHtml(pair)}" ${checked} /> <span class="mono">${escHtml(pair)}</span></label>`;
+        }).join("");
+        configInitialized = true;
+      }
+
+      // Prompt History
+      const promptFeed = document.getElementById("prompt-feed");
+      if (!data.prompts || data.prompts.length === 0) {
+        promptFeed.innerHTML = `<div class="feed-item" style="color:var(--muted);">No bot prompts yet. Deposit funds and type a trading instruction above!</div>`;
+      } else {
+        promptFeed.innerHTML = data.prompts.slice(0, 8).map(p => `
+          <div class="feed-item">
+            <div class="feed-head">
+              <span class="badge ${escHtml(p.action)}">${escHtml(p.action)}</span>
+              <span class="mono" style="font-size:0.71rem;color:var(--muted);">${new Date(p.created_at).toLocaleTimeString()}</span>
+            </div>
+            <div style="font-weight:600;margin-bottom:3px;">“${escHtml(p.prompt_text)}”</div>
+            <div class="feed-reason">${escHtml(p.summary)}</div>
+          </div>`).join("");
+      }
+
+      // Wallet Ledger
+      const ledgerBody = document.getElementById("ledger-body");
+      if (!data.wallet.ledger || data.wallet.ledger.length === 0) {
+        ledgerBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:14px;">No ledger entries yet.</td></tr>`;
+      } else {
+        ledgerBody.innerHTML = data.wallet.ledger.slice(0, 12).map(e => {
+          const cls = e.amount >= 0 ? "pos" : "neg";
+          return `
+            <tr>
+              <td><span class="badge ${escHtml(e.entry_type)}" style="font-size:0.65rem;padding:2px 7px;">${escHtml(e.entry_type)}</span></td>
+              <td class="mono ${cls}">${e.amount >= 0 ? "+" : ""}${fmtMoney(e.amount)}</td>
+              <td class="mono">${fmtMoney(e.balance_after)}</td>
+              <td class="mono" style="color:var(--muted);font-size:0.74rem;">${escHtml(e.reference_id)}</td>
+            </tr>`;
+        }).join("");
+      }
+
+      // Markets table
+      document.getElementById("markets-body").innerHTML = data.markets.map(m => {
+        const dp = m.symbol.endsWith("JPY") ? 3 : 5;
+        const targetDot = m.targeted ? `<span class="badge ACTIVE" style="font-size:0.62rem;padding:1px 5px;margin-left:5px;">ON</span>` : "";
+        return `
+          <tr>
+            <td class="mono"><strong>${escHtml(m.symbol)}</strong>${targetDot}</td>
+            <td class="mono">${m.bid.toFixed(dp)} / ${m.ask.toFixed(dp)}</td>
+            <td class="mono ${m.spread_pips > data.bot.max_spread_pips ? "neg" : ""}">${m.spread_pips.toFixed(2)}p</td>
+            <td><span class="badge ${escHtml(m.trend_state)}">${escHtml(m.trend_state)}</span></td>
+            <td class="mono">${m.adx.toFixed(1)} / ${m.rsi.toFixed(1)}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <div class="sent-bar">
+                  <div class="sent-long" style="width:${m.long_pct}%"></div>
+                  <div class="sent-short" style="width:${m.short_pct}%"></div>
+                </div>
+                <span class="mono" style="font-size:0.74rem;color:var(--muted);">${m.long_pct.toFixed(0)}%B</span>
+              </div>
+            </td>
+          </tr>`;
+      }).join("");
+
+      // Currency strength
+      const entries = Object.entries(data.currency_strength).sort((a, b) => b[1] - a[1]);
+      const maxAbs = Math.max(0.002, ...entries.map(([, v]) => Math.abs(v)));
+      document.getElementById("strength-list").innerHTML = entries.map(([ccy, score]) => {
+        const pct = Math.min(100, Math.round((Math.abs(score) / maxAbs) * 100));
+        const color = score >= 0 ? "var(--green)" : "var(--red)";
+        const sign = score > 0 ? "+" : "";
+        return `
+          <div class="strength-row">
+            <strong class="mono">${escHtml(ccy)}</strong>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, pct)}%;background:${color};"></div></div>
+            <span class="mono" style="text-align:right;color:${color};">${sign}${(score * 100).toFixed(2)}%</span>
+          </div>`;
+      }).join("");
+
+      // Open positions
+      document.getElementById("open-count").textContent = `${data.open_positions.length} active`;
+      const posBody = document.getElementById("positions-body");
+      if (data.open_positions.length === 0) {
+        posBody.innerHTML = `<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px;">No open positions. Prompt your bot with funded capital to begin trading.</td></tr>`;
+      } else {
+        posBody.innerHTML = data.open_positions.map(p => {
+          const dp = p.symbol.endsWith("JPY") ? 3 : 5;
+          const pnlCls = p.floating_pnl >= 0 ? "pos" : "neg";
+          const beTag = p.breakeven_applied ? ` <span class="badge ACTIVE" style="font-size:0.65rem;padding:2px 6px;">BE</span>` : "";
+          return `
+            <tr>
+              <td class="mono"><strong>${escHtml(p.symbol)}</strong></td>
+              <td><span class="badge ${escHtml(p.side)}">${escHtml(p.side)}</span></td>
+              <td class="mono">${p.lot_size.toFixed(2)}</td>
+              <td class="mono">${p.entry_price.toFixed(dp)}</td>
+              <td class="mono">${p.current_price.toFixed(dp)}</td>
+              <td class="mono">${p.stop_loss.toFixed(dp)} / ${p.take_profit.toFixed(dp)}${beTag}</td>
+              <td class="mono ${pnlCls}">${p.floating_pnl >= 0 ? "+" : ""}${fmtMoney(p.floating_pnl)}</td>
+            </tr>`;
+        }).join("");
+      }
+
+      // Closed trades
+      const closedBody = document.getElementById("closed-body");
+      if (data.closed_trades.length === 0) {
+        closedBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:12px;">No closed trades yet.</td></tr>`;
+      } else {
+        closedBody.innerHTML = data.closed_trades.slice(0, 6).map(t => `
+          <tr>
+            <td class="mono">${escHtml(t.symbol)}</td>
+            <td><span class="badge ${escHtml(t.side)}">${escHtml(t.side)}</span></td>
+            <td class="mono" style="font-size:0.75rem;">${escHtml(t.close_reason || "CLOSED")}</td>
+            <td class="mono ${t.realized_pnl >= 0 ? "pos" : "neg"}">${t.realized_pnl >= 0 ? "+" : ""}${fmtMoney(t.realized_pnl)}</td>
+          </tr>`).join("");
+      }
+
+      // Audit logs
+      const auditFeed = document.getElementById("audit-feed");
+      if (data.audit_logs.length === 0) {
+        auditFeed.innerHTML = `<div class="feed-item" style="color:var(--muted);">Audit entries will appear once your bot starts evaluating market ticks.</div>`;
+      } else {
+        auditFeed.innerHTML = data.audit_logs.slice(0, 12).map(a => {
+          const ind = a.indicators || {};
+          const adx = ind.adx !== undefined ? `ADX=${ind.adx}` : "";
+          const sp = ind.spread_pips !== undefined ? `Spread=${ind.spread_pips}p` : "";
+          return `
+            <div class="feed-item">
+              <div class="feed-head">
+                <div>
+                  <strong class="mono">${escHtml(a.symbol)}</strong>
+                  <span class="badge ${escHtml(a.decision)}" style="margin-left:6px;">${escHtml(a.decision)}</span>
+                </div>
+                <span class="mono" style="font-size:0.72rem;color:var(--muted);">${new Date(a.timestamp).toLocaleTimeString()}</span>
+              </div>
+              <div class="feed-reason">${escHtml(a.reason)}</div>
+              ${(adx || sp) ? `<div class="feed-meta mono">${escHtml([adx, sp].filter(Boolean).join(" • "))}</div>` : ""}
+            </div>`;
+        }).join("");
+      }
+
+      // Notifications
+      const notifFeed = document.getElementById("notif-feed");
+      if (data.notifications.length === 0) {
+        notifFeed.innerHTML = `<div class="feed-item" style="color:var(--muted);">No alerts yet.</div>`;
+      } else {
+        notifFeed.innerHTML = data.notifications.slice(0, 6).map(n => `
+          <div class="feed-item">
+            <div class="feed-head">
+              <strong>${escHtml(n.title)}</strong>
+              <span class="mono" style="font-size:0.7rem;color:var(--muted);">${new Date(n.timestamp).toLocaleTimeString()}</span>
+            </div>
+            <div class="feed-reason">${escHtml(n.message)}</div>
+          </div>`).join("");
+      }
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/state");
+        if (res.status === 401) {
+          showAuthView();
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        render(data);
+      } catch (_) {}
+    }
+
+    async function bootstrap() {
+      try {
+        const res = await fetch("/api/auth/me");
+        const data = await res.json();
+        if (data.authenticated) {
+          showAppView();
+          await refresh();
+        } else {
+          showAuthView();
+        }
+      } catch (_) {
+        showAuthView();
+      }
+    }
+
+    bootstrap();
+  </script>
+</body>
+</html>
