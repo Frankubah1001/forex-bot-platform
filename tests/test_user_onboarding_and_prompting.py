@@ -244,10 +244,12 @@ class TestOnboardingKycWalletAndPrompting(unittest.TestCase):
             return code, resp_headers, json.loads(raw_body.decode("utf-8"))
 
         try:
-            # 0. HTML dashboard & schema explorer serve cleanly
+            # 0. HTML dashboard & schema explorer serve cleanly (schema link hidden from user UI)
             code, _, html_body = _dispatch_http(handler_cls, "GET", "/")
             self.assertEqual(code, 200)
             self.assertIn(b"Prompt Bot to Trade", html_body)
+            self.assertNotIn(b"/schema", html_body)
+            self.assertNotIn(b"DB Schema", html_body)
 
             code, _, schema_html = _dispatch_http(handler_cls, "GET", "/schema")
             self.assertEqual(code, 200)
