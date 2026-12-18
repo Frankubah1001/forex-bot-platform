@@ -21,6 +21,7 @@ except ImportError as exc:  # pragma: no cover
 from forex_bot.core.engine import TradingEngine
 from forex_bot.core.prompt_parser import BotPromptInterpreter
 from forex_bot.execution.paper_adapter import PaperBrokerAdapter
+from forex_bot.ingestion.live_hub import LiveDataHub
 from forex_bot.shared.models import BotConfig, BotState, LotTier, PriceTick, SentimentMode
 from forex_bot.users.service import (
     AuthenticationError,
@@ -36,6 +37,7 @@ wallet_service = WalletLedgerService()
 auth_service = UserAuthKycService(wallet_service)
 paper_broker = PaperBrokerAdapter()
 prompt_interpreter = BotPromptInterpreter()
+live_hub = LiveDataHub()
 engines: dict[str, TradingEngine] = {}
 
 
@@ -260,6 +262,17 @@ def emergency_stop_bot(bot_id: str, market_prices: dict[str, tuple[float, float]
     ticks = {sym: PriceTick(symbol=sym, bid=b, ask=a) for sym, (b, a) in market_prices.items()}
     closed = engine.emergency_stop(ticks)
     return {"bot_id": bot_id, "status": engine.state.value, "closed_positions": len(closed)}
+
+
+@app.get("/feeds/status")
+def get_feeds_status():
+    return live_hub.get_status_payload()
+
+
+@app.post("/feeds/refresh")
+def refresh_feeds(force: bool = False):
+    result = live_hub.poll_due_feeds(force=force)
+    return {"poll_result": result, "live_feeds": live_hub.get_status_payload()}
 
 
 @app.get("/bots/{bot_id}/audit-logs")

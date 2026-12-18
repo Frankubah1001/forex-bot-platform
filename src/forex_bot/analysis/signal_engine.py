@@ -90,6 +90,8 @@ class SignalEngine:
             "dist_resistance_pips": dist_res_pips,
             "sentiment_bias": sent_verdict.bias.value if sent_verdict.bias else None,
             "sentiment_reason": sent_verdict.reason,
+            "news_polarity": sentiment.news_polarity if sentiment else 0.0,
+            "sentiment_source": sentiment.source if sentiment else None,
             "spread_pips": spread_pips,
         }
 

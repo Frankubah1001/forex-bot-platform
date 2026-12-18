@@ -19,6 +19,7 @@ from forex_bot.analysis.technicals import analyze_technicals
 from forex_bot.core.engine import TradingEngine
 from forex_bot.core.prompt_parser import BotPromptInterpreter, DEFAULT_SUPPORTED_PAIRS
 from forex_bot.execution.paper_adapter import PaperBrokerAdapter
+from forex_bot.ingestion.live_hub import LiveDataHub
 from forex_bot.shared.models import (
     BotConfig,
     BotPromptRecord,
@@ -54,7 +55,11 @@ SESSION_COOKIE_NAME = "fbp_session"
 class MultiUserTradingRuntime:
     """Thread-safe multi-user runtime with registration, KYC, wallet ledger, bot prompting, and live paper broker."""
 
-    def __init__(self, db_path: str | Path | None = DEFAULT_DB_PATH) -> None:
+    def __init__(
+        self,
+        db_path: str | Path | None = DEFAULT_DB_PATH,
+        live_data_hub: LiveDataHub | None = None,
+    ) -> None:
         self.lock = threading.RLock()
         self.rng = random.Random(42)
         self.wallet_service = WalletLedgerService()
@@ -63,6 +68,11 @@ class MultiUserTradingRuntime:
         self.pairs = list(DEFAULT_SUPPORTED_PAIRS)
         self.prompt_interpreter = BotPromptInterpreter(tuple(self.pairs))
         self.store = PlatformStateStore(db_path) if db_path is not None else None
+        self.live_hub = live_data_hub or LiveDataHub(
+            conn=self.store._conn if self.store is not None else None,
+            tracked_pairs=tuple(self.pairs),
+        )
+        self._anchored_spot_pairs: set[str] = set()
 
         self.engines_by_user: dict[str, TradingEngine] = {}
         self.prompts_by_user: dict[str, list[BotPromptRecord]] = {}
@@ -224,17 +234,69 @@ class MultiUserTradingRuntime:
             )
 
     def _active_events(self, now: datetime) -> list[EconomicEvent]:
-        if not self.news_blackout_enabled:
-            return []
-        return [
-            EconomicEvent(
-                event_id="sim-nfp-live",
-                currency="USD",
-                title="US Non-Farm Employment Change (NFP)",
-                impact=EventImpact.HIGH,
-                scheduled_at_utc=now + timedelta(minutes=12),
+        events: list[EconomicEvent] = []
+        if self.live_hub.live_mode_enabled:
+            events.extend(
+                self.live_hub.get_upcoming_events(
+                    now - timedelta(hours=2),
+                    now + timedelta(hours=2),
+                )
             )
-        ]
+        if self.news_blackout_enabled:
+            events.append(
+                EconomicEvent(
+                    event_id="sim-nfp-live",
+                    currency="USD",
+                    title="US Non-Farm Employment Change (NFP)",
+                    impact=EventImpact.HIGH,
+                    scheduled_at_utc=now + timedelta(minutes=12),
+                )
+            )
+        return events
+
+    def _current_sentiments(self, now: datetime) -> dict[str, SentimentSnapshot]:
+        return self.live_hub.enrich_sentiments(self.sentiments, now_utc=now)
+
+    def poll_live_feeds(self, force: bool = False) -> dict[str, Any]:
+        result = self.live_hub.poll_due_feeds(force=force)
+        spot_rates = self.live_hub.get_spot_rates()
+        if spot_rates and self.live_hub.live_mode_enabled:
+            with self.lock:
+                self._anchor_candles_to_spot_rates(spot_rates)
+        return result
+
+    def _anchor_candles_to_spot_rates(self, spot_rates: dict[str, float]) -> None:
+        """Shifts seeded candles smoothly to real live spot FX levels on first live sync."""
+        now = datetime.now(timezone.utc)
+        for sym, live_price in spot_rates.items():
+            if sym not in self.candles_by_pair or live_price <= 0:
+                continue
+            candles = self.candles_by_pair[sym]
+            if not candles:
+                continue
+            if sym not in self._anchored_spot_pairs:
+                offset = live_price - candles[-1].close
+                self.candles_by_pair[sym] = [
+                    Candle(
+                        symbol=c.symbol,
+                        timeframe=c.timeframe,
+                        open_time=c.open_time,
+                        open=round(c.open + offset, 6),
+                        high=round(c.high + offset, 6),
+                        low=round(c.low + offset, 6),
+                        close=round(c.close + offset, 6),
+                        volume=c.volume,
+                    )
+                    for c in candles
+                ]
+                p_size = pip_size(sym)
+                self.ticks[sym] = PriceTick(
+                    symbol=sym,
+                    bid=round(live_price, 6),
+                    ask=round(live_price + 1.1 * p_size, 6),
+                    timestamp=now,
+                )
+                self._anchored_spot_pairs.add(sym)
 
     # ------------------------------------------------------------------
     # Auth & KYC Operations
@@ -485,7 +547,7 @@ class MultiUserTradingRuntime:
                     ticks=self.ticks,
                     candles_by_pair=self.candles_by_pair,
                     events=self._active_events(now),
-                    sentiments=self.sentiments,
+                    sentiments=self._current_sentiments(now),
                 )
                 summary_parts.append(
                     f"Bot is {engine.state.value} trading with ${wallet.allocated_capital:.2f} pool capital."
@@ -541,7 +603,7 @@ class MultiUserTradingRuntime:
                 ticks=self.ticks,
                 candles_by_pair=self.candles_by_pair,
                 events=self._active_events(now),
-                sentiments=self.sentiments,
+                sentiments=self._current_sentiments(now),
             )
             self._persist_wallet(user.wallet_id)
             self._persist_bot(engine)
@@ -657,6 +719,7 @@ class MultiUserTradingRuntime:
                 )
 
             events = self._active_events(now)
+            live_sentiments = self._current_sentiments(now)
             for user_id, engine in list(self.engines_by_user.items()):
                 if engine.state in {BotState.IDLE, BotState.STOPPED_RISK_LIMIT}:
                     continue
@@ -670,7 +733,7 @@ class MultiUserTradingRuntime:
                     ticks=self.ticks,
                     candles_by_pair=self.candles_by_pair,
                     events=events,
-                    sentiments=self.sentiments,
+                    sentiments=live_sentiments,
                 )
                 if len(wallet.ledger) != before_len:
                     engine.config.allocated_capital = wallet.allocated_capital
@@ -742,6 +805,7 @@ class MultiUserTradingRuntime:
                 if p.status == TradeStatus.CLOSED and p.magic_number == engine.config.magic_number
             ][:20]
 
+            live_sentiments = self._current_sentiments(now)
             market_rows: list[dict[str, Any]] = []
             for sym in self.pairs:
                 tick = self.ticks[sym]
@@ -750,7 +814,7 @@ class MultiUserTradingRuntime:
                     adx_trend_threshold=engine.config.adx_trend_threshold,
                     adx_neutral_threshold=engine.config.adx_neutral_threshold,
                 )
-                sent = self.sentiments[sym]
+                sent = live_sentiments[sym]
                 market_rows.append(
                     {
                         "symbol": sym,
@@ -765,6 +829,8 @@ class MultiUserTradingRuntime:
                         "ema_slow": tech.ema_slow,
                         "long_pct": sent.long_pct,
                         "short_pct": sent.short_pct,
+                        "news_polarity": sent.news_polarity,
+                        "sentiment_source": sent.source,
                     }
                 )
 
@@ -867,6 +933,7 @@ class MultiUserTradingRuntime:
                     "ledger": ledger_rows,
                 },
                 "prompts": prompt_rows,
+                "live_feeds": self.live_hub.get_status_payload(now),
                 "currency_strength": strength_scores,
                 "markets": market_rows,
                 "open_positions": open_rows,
@@ -981,6 +1048,10 @@ def create_handler(runtime: MultiUserTradingRuntime):
                             "user": UserAuthKycService.serialize_user(user),
                         }
                     )
+                    return
+
+                if self.path == "/api/feeds/status":
+                    self._send_json(runtime.live_hub.get_status_payload())
                     return
 
                 if self.path == "/api/state":
@@ -1113,6 +1184,38 @@ def create_handler(runtime: MultiUserTradingRuntime):
                     self._send_json({"ok": True})
                     return
 
+                if self.path == "/api/feeds/refresh":
+                    force = bool(data.get("force", True))
+                    res = runtime.poll_live_feeds(force=force)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "poll_result": res,
+                            "live_feeds": runtime.live_hub.get_status_payload(),
+                            "message": f"Polled {len(res['polled'])} live feed(s); {len(res['skipped_cached'])} served from cache.",
+                        }
+                    )
+                    return
+
+                if self.path == "/api/feeds/config":
+                    runtime.live_hub.configure(
+                        live_mode_enabled=data.get("live_mode_enabled"),
+                        alphavantage_api_key=data.get("alphavantage_api_key"),
+                        finnhub_api_key=data.get("finnhub_api_key"),
+                        rss_ttl_seconds=data.get("rss_ttl_seconds"),
+                        calendar_ttl_seconds=data.get("calendar_ttl_seconds"),
+                    )
+                    if data.get("refresh_now"):
+                        runtime.poll_live_feeds(force=False)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "live_feeds": runtime.live_hub.get_status_payload(),
+                            "message": "Live feed settings updated.",
+                        }
+                    )
+                    return
+
                 if self.path == "/api/sim/toggle-news":
                     with runtime.lock:
                         runtime.news_blackout_enabled = not runtime.news_blackout_enabled
@@ -1155,8 +1258,17 @@ def run_server(host: str = "127.0.0.1", port: int = 8765, db_path: str | Path = 
             time.sleep(2.5)
             runtime.tick_once()
 
-    thread = threading.Thread(target=_sim_loop, daemon=True)
-    thread.start()
+    def _live_feed_loop() -> None:
+        # Poll due RSS feeds (3m TTL), Economic Calendar (4h TTL), JSON APIs & Spot FX asynchronously
+        while True:
+            try:
+                runtime.poll_live_feeds(force=False)
+            except Exception:
+                pass
+            time.sleep(30.0)
+
+    threading.Thread(target=_sim_loop, daemon=True).start()
+    threading.Thread(target=_live_feed_loop, daemon=True).start()
 
     server = ThreadingHTTPServer((host, port), create_handler(runtime))
     print(f"Forex Bot Platform Dashboard running at http://{host}:{port}", flush=True)

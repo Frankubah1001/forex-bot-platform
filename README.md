@@ -27,8 +27,13 @@ Modular, production-oriented starter architecture for an automated multi-user Fo
   - Natural-language **Prompt Bot to Trade** console allowing users to allocate wallet funds (exact USD, percentage, or full available balance), choose Big 8 major pairs, set risk/SL/TP/sentiment guardrails, and launch/pause/stop their personal bot.
 - **Broker Execution & Resilience (`execution/`)**:
   - `BrokerAdapter` abstraction with `PaperBrokerAdapter`, `OandaBrokerAdapter` template, `magic_number` isolation, idempotency keys, and exponential-backoff `RetryExecutor` with dead-letter logging.
+- **Live Real-Time Market Intelligence (`ingestion/live_feeds.py`, `ingestion/live_hub.py`, `ingestion/sentiment_scorer.py`)**:
+  - **Free Real-Time Forex RSS Feeds (No API key required, cached 2–5 min)**: Polls **FXStreet**, **Investing.com Forex**, **DailyFX (IG)**, **ActionForex** (with non-commercial attribution), **ING Think (FX)**, **Myfxbook News**, and **MarketPulse**, scoring pair-level headline sentiment strictly as a secondary confirmation & breaking-news shock filter.
+  - **Free-Tier JSON APIs (Optional env vars or dashboard config)**: **Alpha Vantage** (`ALPHAVANTAGE_API_KEY`, pre-scored `NEWS_SENTIMENT`) and **Finnhub** (`FINNHUB_API_KEY`, Forex News + Economic Calendar).
+  - **Cached Economic Calendar Safety Guard**: Polls the free weekly Forex Factory calendar (`faireconomy.media`) once every 4 hours into local SQLite (`economic_events_cache`) to pause trades (`PAUSED_NEWS`) ahead of high-impact releases (NFP, CPI, FOMC, ECB, BoE).
+  - **Live Spot FX Reference Rates**: Anchors simulated ticks to live `open.er-api.com` USD spot rates (cached every 5 min).
 - **Database & Infra (`infra/`)**:
-  - PostgreSQL / TimescaleDB migrations (`infra/migrations/001_initial_schema.sql`, `infra/migrations/002_auth_kyc_prompts.sql`) and `infra/docker-compose.yml`.
+  - PostgreSQL / TimescaleDB migrations (`001_initial_schema.sql`, `002_auth_kyc_prompts.sql`, `003_live_feeds_cache.sql`) and `infra/docker-compose.yml`.
 
 ## Quickstart
 

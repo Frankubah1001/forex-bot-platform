@@ -60,6 +60,8 @@ def parse_postgres_migrations(migrations_dir: Path = MIGRATIONS_DIR) -> dict[str
         "economic_events": "Audit & Market Data",
         "market_sentiment_snapshots": "Audit & Market Data",
         "market_candles": "Audit & Market Data",
+        "news_articles": "Audit & Market Data",
+        "feed_sync_state": "Audit & Market Data",
     }
 
     for path in sql_files:

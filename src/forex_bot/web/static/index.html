@@ -227,18 +227,20 @@
       letter-spacing: 0.03em;
       text-transform: uppercase;
     }
-    .badge.ACTIVE, .badge.BUY, .badge.UPTREND, .badge.VERIFIED, .badge.DEPOSIT, .badge.START_TRADING {
+    .badge.ACTIVE, .badge.BUY, .badge.UPTREND, .badge.VERIFIED, .badge.DEPOSIT, .badge.START_TRADING, .badge.OK, .badge.BULLISH {
       background: var(--green-soft); color: var(--green);
     }
     .badge.PAUSED_GRACEFUL, .badge.PAUSED_NEWS, .badge.PAUSED_SESSION, .badge.HOLD_NEUTRAL,
-    .badge.SIDEWAYS, .badge.BLOCKED_NEWS, .badge.BLOCKED_SPREAD, .badge.PENDING, .badge.UNVERIFIED, .badge.PAUSE {
+    .badge.SIDEWAYS, .badge.BLOCKED_NEWS, .badge.BLOCKED_SPREAD, .badge.PENDING, .badge.UNVERIFIED, .badge.PAUSE, .badge.MEDIUM {
       background: var(--amber-soft); color: var(--amber);
     }
     .badge.STOPPED_RISK_LIMIT, .badge.EMERGENCY_CLOSING, .badge.ERROR_DISCONNECTED,
-    .badge.SELL, .badge.DOWNTREND, .badge.BLOCKED_DRAWDOWN, .badge.REJECTED, .badge.EMERGENCY_STOP, .badge.WITHDRAWAL_SETTLED {
+    .badge.SELL, .badge.DOWNTREND, .badge.BLOCKED_DRAWDOWN, .badge.REJECTED, .badge.EMERGENCY_STOP,
+    .badge.WITHDRAWAL_SETTLED, .badge.ERROR, .badge.HIGH, .badge.BEARISH {
       background: var(--red-soft); color: var(--red);
     }
-    .badge.IDLE, .badge.SKIP_NO_SIGNAL, .badge.BLOCKED_MAX_POSITIONS, .badge.BOT_ALLOCATE, .badge.BOT_DEALLOCATE, .badge.DEALLOCATE {
+    .badge.IDLE, .badge.SKIP_NO_SIGNAL, .badge.BLOCKED_MAX_POSITIONS, .badge.BOT_ALLOCATE,
+    .badge.BOT_DEALLOCATE, .badge.DEALLOCATE, .badge.DISABLED, .badge.LOW, .badge.NEUTRAL {
       background: var(--blue-soft); color: var(--blue);
     }
     .badge.MARGIN_LOCK, .badge.MARGIN_RELEASE, .badge.REALIZED_PNL {
@@ -582,6 +584,35 @@
       cursor: pointer;
     }
     .pair-check input { width: auto; margin: 0; }
+
+    .source-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .source-chip {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .source-chip-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .headline-link {
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .headline-link:hover { color: #93c5fd; text-decoration: underline; }
 
     dialog {
       background: var(--surface);
@@ -969,6 +1000,7 @@
                   <th>Trend State</th>
                   <th>ADX / RSI</th>
                   <th>Retail Sentiment</th>
+                  <th>Live News</th>
                 </tr>
               </thead>
               <tbody id="markets-body"></tbody>
@@ -1052,6 +1084,69 @@
         </div>
       </section>
 
+      <!-- Live Real-Time RSS Feeds, JSON APIs & Economic Calendar -->
+      <section class="card">
+        <h2>
+          <span>Live Forex Intelligence: RSS Feeds, JSON APIs &amp; Economic Calendar</span>
+          <div class="inline-row">
+            <span id="live-mode-badge" class="badge ACTIVE">LIVE DATA: ON</span>
+            <button id="btn-live-toggle" onclick="toggleLiveMode()">Toggle Live Mode</button>
+            <button class="blue" onclick="refreshLiveFeeds()">Refresh Live Feeds Now</button>
+          </div>
+        </h2>
+        <p style="margin:0 0 12px;font-size:0.79rem;color:var(--muted);">
+          <strong>Cached &amp; Rate-Limit Safe:</strong> RSS feeds (FXStreet, Investing.com, DailyFX, ActionForex, ING Think, Myfxbook, MarketPulse) poll every <span id="lbl-rss-ttl" class="mono">3</span> min as a <strong>secondary sentiment filter</strong>; the Economic Calendar polls every <span id="lbl-cal-ttl" class="mono">4</span> hrs into local SQLite to pause trades before high-impact releases (NFP/CPI/Central Banks).
+        </p>
+
+        <div id="feed-sources-grid" class="source-grid"></div>
+
+        <details style="margin-bottom:14px;background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;padding:10px 12px;">
+          <summary style="cursor:pointer;font-size:0.82rem;font-weight:600;color:#cbd5e1;">
+            Configure Optional Free-Tier JSON API Keys (Alpha Vantage / Finnhub) &amp; Cache TTLs
+          </summary>
+          <form id="feeds-config-form" class="form-grid-3" style="margin-top:12px;" onsubmit="saveFeedConfig(event)">
+            <label>Alpha Vantage API Key <span id="av-key-status" class="mono" style="color:var(--muted);"></span>
+              <input id="cfg-av-key" type="password" autocomplete="off" placeholder="Optional — set ALPHAVANTAGE_API_KEY" />
+            </label>
+            <label>Finnhub API Key <span id="fh-key-status" class="mono" style="color:var(--muted);"></span>
+              <input id="cfg-fh-key" type="password" autocomplete="off" placeholder="Optional — set FINNHUB_API_KEY" />
+            </label>
+            <label>RSS Poll Cache (seconds, min 120)
+              <input id="cfg-rss-ttl" type="number" min="120" max="3600" step="30" value="180" />
+            </label>
+            <label>Calendar Poll Cache (seconds, min 3600)
+              <input id="cfg-cal-ttl" type="number" min="3600" max="86400" step="600" value="14400" />
+            </label>
+            <div style="display:flex;align-items:flex-end;">
+              <button type="submit" class="primary" style="width:100%;">Save Feed Settings &amp; Sync</button>
+            </div>
+          </form>
+        </details>
+
+        <div class="two-col-even">
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px;">Live Breaking Forex Headlines (Secondary Sentiment Filter)</div>
+            <div id="headlines-feed" class="feed" style="max-height:260px;"></div>
+          </div>
+          <div>
+            <div class="kpi-label" style="margin-bottom:8px;">Cached Economic Calendar (Safety Blackout Guard)</div>
+            <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time (UTC)</th>
+                    <th>CCY</th>
+                    <th>Impact</th>
+                    <th>Release</th>
+                  </tr>
+                </thead>
+                <tbody id="calendar-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Audit Logs + Closed Trades & Alerts -->
       <section class="two-col">
         <div class="card">
@@ -1096,6 +1191,8 @@
 
   <script>
     let configInitialized = false;
+    let feedConfigInitialized = false;
+    let latestLiveMode = true;
     let pollTimer = null;
 
     function escHtml(str) {
@@ -1300,6 +1397,33 @@
       await postAction("/api/bot/emergency-stop");
     }
 
+    async function refreshLiveFeeds() {
+      showToast("Polling live RSS feeds, economic calendar, and configured JSON APIs…");
+      await postAction("/api/feeds/refresh", { force: true });
+    }
+
+    async function toggleLiveMode() {
+      await postAction("/api/feeds/config", { live_mode_enabled: !latestLiveMode, refresh_now: !latestLiveMode });
+    }
+
+    async function saveFeedConfig(event) {
+      event.preventDefault();
+      const body = {
+        rss_ttl_seconds: parseInt(document.getElementById("cfg-rss-ttl").value, 10),
+        calendar_ttl_seconds: parseInt(document.getElementById("cfg-cal-ttl").value, 10),
+        refresh_now: true,
+      };
+      const avKey = document.getElementById("cfg-av-key").value.trim();
+      const fhKey = document.getElementById("cfg-fh-key").value.trim();
+      if (avKey) body.alphavantage_api_key = avKey;
+      if (fhKey) body.finnhub_api_key = fhKey;
+      const res = await postAction("/api/feeds/config", body);
+      if (res && res.ok) {
+        document.getElementById("cfg-av-key").value = "";
+        document.getElementById("cfg-fh-key").value = "";
+      }
+    }
+
     async function saveConfig(event) {
       event.preventDefault();
       const checkedPairs = Array.from(document.querySelectorAll('#cfg-pairs input[type="checkbox"]:checked'))
@@ -1456,6 +1580,9 @@
       document.getElementById("markets-body").innerHTML = data.markets.map(m => {
         const dp = m.symbol.endsWith("JPY") ? 3 : 5;
         const targetDot = m.targeted ? `<span class="badge ACTIVE" style="font-size:0.62rem;padding:1px 5px;margin-left:5px;">ON</span>` : "";
+        const np = Number(m.news_polarity || 0);
+        const npTag = np >= 0.15 ? "BULLISH" : (np <= -0.15 ? "BEARISH" : "NEUTRAL");
+        const npSign = np > 0 ? "+" : "";
         return `
           <tr>
             <td class="mono"><strong>${escHtml(m.symbol)}</strong>${targetDot}</td>
@@ -1472,8 +1599,82 @@
                 <span class="mono" style="font-size:0.74rem;color:var(--muted);">${m.long_pct.toFixed(0)}%B</span>
               </div>
             </td>
+            <td class="mono"><span class="badge ${npTag}" style="font-size:0.66rem;padding:2px 7px;">${npSign}${np.toFixed(2)}</span></td>
           </tr>`;
       }).join("");
+
+      // Live Feeds, Headlines & Economic Calendar
+      if (data.live_feeds) {
+        const lf = data.live_feeds;
+        latestLiveMode = Boolean(lf.live_mode_enabled);
+        const modeBadge = document.getElementById("live-mode-badge");
+        modeBadge.textContent = latestLiveMode ? "LIVE DATA: ON" : "LIVE DATA: OFF";
+        modeBadge.className = `badge ${latestLiveMode ? "ACTIVE" : "IDLE"}`;
+        document.getElementById("lbl-rss-ttl").textContent = Math.round(lf.rss_ttl_seconds / 60);
+        document.getElementById("lbl-cal-ttl").textContent = (lf.calendar_ttl_seconds / 3600).toFixed(1).replace(/\.0$/, "");
+        document.getElementById("av-key-status").textContent = lf.alphavantage_configured ? "(Configured ✓)" : "(Not set)";
+        document.getElementById("fh-key-status").textContent = lf.finnhub_configured ? "(Configured ✓)" : "(Not set)";
+        if (!feedConfigInitialized) {
+          document.getElementById("cfg-rss-ttl").value = lf.rss_ttl_seconds;
+          document.getElementById("cfg-cal-ttl").value = lf.calendar_ttl_seconds;
+          feedConfigInitialized = true;
+        }
+
+        document.getElementById("feed-sources-grid").innerHTML = lf.sources.map(s => {
+          const ttlInfo = s.status === "DISABLED"
+            ? "Add API key to enable"
+            : (s.last_fetched_at ? `${s.items_count} items • cache ${s.next_refresh_seconds}s` : "Pending first sync");
+          return `
+            <div class="source-chip" title="${escHtml(s.last_error || s.attribution)}">
+              <div class="source-chip-head">
+                <strong>${escHtml(s.name)}</strong>
+                <span class="badge ${escHtml(s.status)}" style="font-size:0.62rem;padding:2px 6px;">${escHtml(s.status)}</span>
+              </div>
+              <div class="mono" style="color:var(--muted);font-size:0.7rem;">${escHtml(s.category)} • ${escHtml(ttlInfo)}</div>
+            </div>`;
+        }).join("");
+
+        const hlFeed = document.getElementById("headlines-feed");
+        if (!lf.headlines || lf.headlines.length === 0) {
+          hlFeed.innerHTML = `<div class="feed-item" style="color:var(--muted);">No cached headlines yet. Click "Refresh Live Feeds Now" to poll RSS &amp; JSON news sources.</div>`;
+        } else {
+          hlFeed.innerHTML = lf.headlines.slice(0, 15).map(h => {
+            const pol = Number(h.polarity || 0);
+            const polCls = pol >= 0.15 ? "BULLISH" : (pol <= -0.15 ? "BEARISH" : "NEUTRAL");
+            const polSign = pol > 0 ? "+" : "";
+            const tags = (h.pairs && h.pairs.length ? h.pairs : h.currencies).slice(0, 4).join(", ");
+            const safeUrl = (h.url && /^https?:\/\//i.test(h.url)) ? h.url : "";
+            const titleHtml = safeUrl
+              ? `<a class="headline-link" href="${escHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(h.title)}</a>`
+              : `<strong>${escHtml(h.title)}</strong>`;
+            return `
+              <div class="feed-item">
+                <div class="feed-head">
+                  <div>
+                    <span class="badge ${polCls}" style="font-size:0.64rem;padding:2px 6px;">${polSign}${pol.toFixed(2)} ${polCls}</span>
+                    <span class="mono" style="margin-left:6px;font-size:0.72rem;color:#93c5fd;">${escHtml(h.source_name)}</span>
+                  </div>
+                  <span class="mono" style="font-size:0.7rem;color:var(--muted);">${new Date(h.published_at).toLocaleTimeString()}</span>
+                </div>
+                <div>${titleHtml}</div>
+                <div class="feed-meta">${tags ? `<span class="mono">${escHtml(tags)}</span> • ` : ""}${escHtml(h.attribution || h.source_name)}</div>
+              </div>`;
+          }).join("");
+        }
+
+        const calBody = document.getElementById("calendar-body");
+        if (!lf.upcoming_events || lf.upcoming_events.length === 0) {
+          calBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:16px;">No cached economic events yet. Calendar polls automatically every few hours.</td></tr>`;
+        } else {
+          calBody.innerHTML = lf.upcoming_events.slice(0, 15).map(ev => `
+            <tr>
+              <td class="mono" style="font-size:0.74rem;">${new Date(ev.scheduled_at_utc).toISOString().slice(5, 16).replace("T", " ")}</td>
+              <td class="mono"><strong>${escHtml(ev.currency)}</strong></td>
+              <td><span class="badge ${escHtml(ev.impact)}" style="font-size:0.64rem;padding:2px 6px;">${escHtml(ev.impact)}</span></td>
+              <td style="white-space:normal;">${escHtml(ev.title)}</td>
+            </tr>`).join("");
+        }
+      }
 
       // Currency strength
       const entries = Object.entries(data.currency_strength).sort((a, b) => b[1] - a[1]);
