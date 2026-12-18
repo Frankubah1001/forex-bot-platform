@@ -49,6 +49,14 @@ class SentimentAnalyzer:
                 reason=f"Bullish breaking-news shock ({snapshot.news_polarity:.2f}) overrides bearish retail ratio.",
             )
 
+        # Also block on extreme news shock when only live news polarity is available (no retail ratio)
+        if bias is None and abs(snapshot.news_polarity) >= self.news_shock_threshold:
+            return SentimentVerdict(
+                bias=None,
+                news_shock_blocked=True,
+                reason=f"Extreme breaking-news shock ({snapshot.news_polarity:+.2f}) blocks new entries.",
+            )
+
         if bias is None:
             return SentimentVerdict(
                 bias=None,

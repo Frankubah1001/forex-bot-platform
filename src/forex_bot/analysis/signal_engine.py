@@ -121,13 +121,34 @@ class SignalEngine:
                 indicators_snapshot=snapshot,
             )
 
-        if self.require_sentiment_confirmation and sent_verdict.bias != desired_side:
+        has_live_retail_ratio = (
+            sentiment is not None
+            and not (sentiment.long_pct == 50.0 and sentiment.short_pct == 50.0)
+        )
+        if self.require_sentiment_confirmation and has_live_retail_ratio and sent_verdict.bias != desired_side:
             return SignalResult(
                 decision=DecisionType.SKIP_NO_SIGNAL,
                 side=None,
                 reason=f"Sentiment ({sent_verdict.bias}) does not confirm {desired_side.value}.",
                 indicators_snapshot=snapshot,
             )
+        if sentiment is not None and not has_live_retail_ratio:
+            # When only live RSS/API news polarity is available (no retail position book),
+            # block if live news strongly contradicts the technical trend.
+            if desired_side == TradeSide.BUY and sentiment.news_polarity <= -0.35:
+                return SignalResult(
+                    decision=DecisionType.SKIP_NO_SIGNAL,
+                    side=None,
+                    reason=f"Live news sentiment ({sentiment.news_polarity:+.2f}) contradicts BUY signal.",
+                    indicators_snapshot=snapshot,
+                )
+            if desired_side == TradeSide.SELL and sentiment.news_polarity >= 0.35:
+                return SignalResult(
+                    decision=DecisionType.SKIP_NO_SIGNAL,
+                    side=None,
+                    reason=f"Live news sentiment ({sentiment.news_polarity:+.2f}) contradicts SELL signal.",
+                    indicators_snapshot=snapshot,
+                )
 
         if self.require_sr_confirmation:
             if desired_side == TradeSide.BUY and (dist_sup_pips is None or dist_sup_pips > self.sr_proximity_pips):

@@ -800,7 +800,7 @@
       <div class="brand">
         <div>
           <h1>Forex Bot Platform</h1>
-          <div class="sub mono">Paper Broker • Magic #<span id="magic-num">—</span> • Big 8 Majors</div>
+          <div class="sub mono"><span id="hdr-broker-src">OANDA Live API</span> • Magic #<span id="magic-num">—</span> • Big 8 Majors</div>
         </div>
         <span id="bot-state-badge" class="badge IDLE"><span class="dot"></span><span id="bot-state-text">IDLE</span></span>
         <span class="user-pill">
@@ -813,9 +813,7 @@
         <button id="btn-start" class="primary" onclick="postAction('/api/bot/start')">Start / Resume</button>
         <button id="btn-pause" class="warn" onclick="postAction('/api/bot/pause')">Graceful Pause</button>
         <button id="btn-panic" class="danger" onclick="document.getElementById('panic-dialog').showModal()">Panic Button</button>
-        <button id="btn-news" onclick="postAction('/api/sim/toggle-news')">Simulate NFP News</button>
-        <button id="btn-spread" onclick="postAction('/api/sim/toggle-spread')">Simulate Wide Spread</button>
-        <button onclick="postAction('/api/sim/step')">Step Tick</button>
+        <button class="blue" onclick="postAction('/api/market/refresh')">Sync OANDA Live</button>
         <button onclick="handleLogout()">Sign Out</button>
       </div>
     </header>
@@ -899,6 +897,40 @@
           </div>
           <span class="mono" style="color:var(--muted);font-size:0.75rem;" id="kyc-verified-time"></span>
         </div>
+      </section>
+
+      <!-- Live OANDA Broker & Market Data Status -->
+      <section class="card" style="padding:12px 16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.82rem;">
+            <span id="oanda-conn-badge" class="badge PENDING">OANDA SYNCING</span>
+            <strong id="oanda-source-label">Connecting to OANDA Live API…</strong>
+            <span id="oanda-notice-text" style="color:var(--muted);"></span>
+          </div>
+          <div class="inline-row">
+            <span id="oanda-acct-summary" class="mono" style="font-size:0.76rem;color:#93c5fd;"></span>
+            <button type="button" class="chip" onclick="document.getElementById('oanda-cfg-box').classList.toggle('hidden')">
+              OANDA v20 Settings
+            </button>
+          </div>
+        </div>
+        <form id="oanda-cfg-box" class="form-grid-3 hidden" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px;" onsubmit="saveOandaConfig(event)">
+          <label>OANDA v20 Personal Access Token
+            <input id="oanda-token-input" type="password" autocomplete="off" placeholder="Paste OANDA v20 trading token" required />
+          </label>
+          <label>OANDA Account ID (optional — auto-discovered)
+            <input id="oanda-account-input" type="text" placeholder="e.g. 001-004-1234567-001" />
+          </label>
+          <label>Environment
+            <select id="oanda-env-input">
+              <option value="live">Live (api-fxtrade.oanda.com)</option>
+              <option value="practice">Practice / Demo (api-fxpractice.oanda.com)</option>
+            </select>
+          </label>
+          <div style="display:flex;align-items:flex-end;">
+            <button type="submit" class="primary" style="width:100%;">Connect OANDA v20</button>
+          </div>
+        </form>
       </section>
 
       <!-- Wallet & Daily Risk KPIs -->
@@ -997,8 +1029,6 @@
             <label>Funding Method
               <select id="wallet-method" onchange="updateDepositUi()">
                 <option value="PAYSTACK_LIVE">Paystack Live Checkout (Card / Bank / Transfer)</option>
-                <option value="CARD">Simulated Demo Deposit (Instant Paper)</option>
-                <option value="BANK_TRANSFER">Simulated Bank Transfer (Paper)</option>
               </select>
             </label>
           </div>
@@ -1714,6 +1744,19 @@
       }
     }
 
+    async function saveOandaConfig(event) {
+      event.preventDefault();
+      const res = await postAction("/api/broker/oanda/config", {
+        api_token: document.getElementById("oanda-token-input").value,
+        account_id: document.getElementById("oanda-account-input").value,
+        environment: document.getElementById("oanda-env-input").value,
+      });
+      if (res && res.ok) {
+        document.getElementById("oanda-token-input").value = "";
+        document.getElementById("oanda-cfg-box").classList.add("hidden");
+      }
+    }
+
     async function saveConfig(event) {
       event.preventDefault();
       const checkedPairs = Array.from(document.querySelectorAll('#cfg-pairs input[type="checkbox"]:checked'))
@@ -1805,14 +1848,20 @@
         document.getElementById(btnId).disabled = !kycVerified;
       }
 
-      // Sim toggles
-      const btnNews = document.getElementById("btn-news");
-      btnNews.classList.toggle("toggled", data.simulation.news_blackout_enabled);
-      btnNews.textContent = data.simulation.news_blackout_enabled ? "NFP Blackout: ON" : "Simulate NFP News";
-
-      const btnSpread = document.getElementById("btn-spread");
-      btnSpread.classList.toggle("toggled", data.simulation.wide_spread_enabled);
-      btnSpread.textContent = data.simulation.wide_spread_enabled ? "Wide Spread: ON" : "Simulate Wide Spread";
+      // OANDA Broker & Live Market Data Status
+      if (data.broker) {
+        const b = data.broker;
+        document.getElementById("hdr-broker-src").textContent = b.market_data_source || "OANDA Live API";
+        const connBadge = document.getElementById("oanda-conn-badge");
+        connBadge.textContent = b.market_data_connected ? "OANDA LIVE" : "DISCONNECTED";
+        connBadge.className = `badge ${b.market_data_connected ? "OK" : "ERROR"}`;
+        document.getElementById("oanda-source-label").textContent = b.market_data_source || "OANDA API";
+        document.getElementById("oanda-notice-text").textContent = b.market_data_error || b.execution_notice || "";
+        const acct = b.oanda_v20 && b.oanda_v20.account_summary;
+        document.getElementById("oanda-acct-summary").textContent = acct
+          ? `OANDA ${acct.account_id} • Balance ${fmtMoney(acct.balance)} • Margin Free ${fmtMoney(acct.margin_available)}`
+          : "";
+      }
 
       // KPIs
       document.getElementById("kpi-total").textContent = fmtMoney(data.wallet.total_balance);
@@ -1876,32 +1925,42 @@
         }).join("");
       }
 
-      // Markets table
-      document.getElementById("markets-body").innerHTML = data.markets.map(m => {
-        const dp = m.symbol.endsWith("JPY") ? 3 : 5;
-        const targetDot = m.targeted ? `<span class="badge ACTIVE" style="font-size:0.62rem;padding:1px 5px;margin-left:5px;">ON</span>` : "";
-        const np = Number(m.news_polarity || 0);
-        const npTag = np >= 0.15 ? "BULLISH" : (np <= -0.15 ? "BEARISH" : "NEUTRAL");
-        const npSign = np > 0 ? "+" : "";
-        return `
-          <tr>
-            <td class="mono"><strong>${escHtml(m.symbol)}</strong>${targetDot}</td>
-            <td class="mono">${m.bid.toFixed(dp)} / ${m.ask.toFixed(dp)}</td>
-            <td class="mono ${m.spread_pips > data.bot.max_spread_pips ? "neg" : ""}">${m.spread_pips.toFixed(2)}p</td>
-            <td><span class="badge ${escHtml(m.trend_state)}">${escHtml(m.trend_state)}</span></td>
-            <td class="mono">${m.adx.toFixed(1)} / ${m.rsi.toFixed(1)}</td>
-            <td>
-              <div style="display:flex;align-items:center;gap:8px;">
+      // Markets table (strictly live API figures — zero hardcoded fallback)
+      const marketsBody = document.getElementById("markets-body");
+      if (!data.markets || data.markets.length === 0) {
+        const errMsg = (data.broker && data.broker.market_data_error)
+          ? data.broker.market_data_error
+          : "Waiting for live OANDA API quotes & candles… Click 'Sync OANDA Live' to fetch.";
+        marketsBody.innerHTML = `<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px;white-space:normal;">${escHtml(errMsg)}</td></tr>`;
+      } else {
+        marketsBody.innerHTML = data.markets.map(m => {
+          const dp = m.symbol.endsWith("JPY") ? 3 : 5;
+          const targetDot = m.targeted ? `<span class="badge ACTIVE" style="font-size:0.62rem;padding:1px 5px;margin-left:5px;">ON</span>` : "";
+          const np = Number(m.news_polarity || 0);
+          const npTag = np >= 0.15 ? "BULLISH" : (np <= -0.15 ? "BEARISH" : "NEUTRAL");
+          const npSign = np > 0 ? "+" : "";
+          const hasRetail = m.long_pct !== null && m.long_pct !== undefined && !(m.long_pct === 50 && m.short_pct === 50);
+          const retailCell = hasRetail
+            ? `<div style="display:flex;align-items:center;gap:8px;">
                 <div class="sent-bar">
                   <div class="sent-long" style="width:${m.long_pct}%"></div>
                   <div class="sent-short" style="width:${m.short_pct}%"></div>
                 </div>
                 <span class="mono" style="font-size:0.74rem;color:var(--muted);">${m.long_pct.toFixed(0)}%B</span>
-              </div>
-            </td>
-            <td class="mono"><span class="badge ${npTag}" style="font-size:0.66rem;padding:2px 7px;">${npSign}${np.toFixed(2)}</span></td>
-          </tr>`;
-      }).join("");
+              </div>`
+            : `<span class="mono" style="font-size:0.73rem;color:var(--muted);">OANDA v20 Book N/A</span>`;
+          return `
+            <tr>
+              <td class="mono"><strong>${escHtml(m.symbol)}</strong>${targetDot}</td>
+              <td class="mono">${m.bid.toFixed(dp)} / ${m.ask.toFixed(dp)}</td>
+              <td class="mono ${m.spread_pips > data.bot.max_spread_pips ? "neg" : ""}">${m.spread_pips.toFixed(2)}p</td>
+              <td><span class="badge ${escHtml(m.trend_state)}">${escHtml(m.trend_state)}</span></td>
+              <td class="mono">${m.adx.toFixed(1)} / ${m.rsi.toFixed(1)}</td>
+              <td>${retailCell}</td>
+              <td class="mono"><span class="badge ${npTag}" style="font-size:0.66rem;padding:2px 7px;">${npSign}${np.toFixed(2)}</span></td>
+            </tr>`;
+        }).join("");
+      }
 
       // Live Feeds, Headlines & Economic Calendar
       if (data.live_feeds) {

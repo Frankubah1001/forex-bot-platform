@@ -8,10 +8,26 @@ import tempfile
 import unittest
 
 from forex_bot.core.prompt_parser import BotPromptInterpreter
+from forex_bot.execution.oanda_adapter import OandaBrokerAdapter, OandaExchangeRatesClient
 from forex_bot.shared.models import BotState, KycStatus, LotTier, SentimentMode
 from forex_bot.users.service import AuthenticationError, KycRequiredError, RegistrationError
 from forex_bot.wallet.ledger import InsufficientFundsError
 from forex_bot.web.server import MultiUserTradingRuntime, create_handler
+from test_oanda_live_adapter import make_mock_oanda_exchange_rates_http
+
+
+def _make_runtime_with_mock_oanda(db_path=":memory:") -> MultiUserTradingRuntime:
+    v20 = OandaBrokerAdapter(
+        api_token="mock-oanda-key",
+        http_fn=lambda m, u, h, b, t: (401, b'{"errorMessage":"v20 requires trading token"}'),
+    )
+    rates = OandaExchangeRatesClient(
+        api_key="mock-oanda-key",
+        http_fn=make_mock_oanda_exchange_rates_http(),
+    )
+    rt = MultiUserTradingRuntime(db_path=db_path, oanda_broker=v20, oanda_rates_client=rates)
+    rt.sync_live_market_data(force=True)
+    return rt
 
 
 class _FakeSocket:
@@ -100,7 +116,7 @@ class TestOnboardingKycWalletAndPrompting(unittest.TestCase):
             parser.parse("Trade $300 on USD/CNY")
 
     def test_registration_kyc_gating_wallet_funding_and_prompt_execution(self) -> None:
-        runtime = MultiUserTradingRuntime(db_path=":memory:")
+        runtime = _make_runtime_with_mock_oanda()
 
         # Validation failures
         with self.assertRaises(RegistrationError):
@@ -225,7 +241,7 @@ class TestOnboardingKycWalletAndPrompting(unittest.TestCase):
             rt2.store.close()
 
     def test_http_end_to_end_register_kyc_fund_and_prompt_flow(self) -> None:
-        runtime = MultiUserTradingRuntime(db_path=":memory:")
+        runtime = _make_runtime_with_mock_oanda()
         handler_cls = create_handler(runtime)
 
         def call_json(

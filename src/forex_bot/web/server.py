@@ -6,9 +6,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import math
 from pathlib import Path
-import random
 import threading
 import time
 from typing import Any
@@ -18,6 +16,8 @@ from forex_bot.analysis.currency_strength import CurrencyStrengthMeter
 from forex_bot.analysis.technicals import analyze_technicals
 from forex_bot.core.engine import TradingEngine
 from forex_bot.core.prompt_parser import BotPromptInterpreter, DEFAULT_SUPPORTED_PAIRS
+from forex_bot.execution.base_broker import BrokerAdapter, BrokerError
+from forex_bot.execution.oanda_adapter import OandaBrokerAdapter, OandaExchangeRatesClient
 from forex_bot.execution.paper_adapter import PaperBrokerAdapter
 from forex_bot.ingestion.live_hub import LiveDataHub
 from forex_bot.payments.paystack import (
@@ -75,10 +75,12 @@ class MultiUserTradingRuntime:
         paystack_client: PaystackClient | None = None,
         email_service: SmtpEmailService | None = None,
         gmail_auth_service: GmailAuthService | None = None,
+        broker: BrokerAdapter | None = None,
+        oanda_broker: OandaBrokerAdapter | None = None,
+        oanda_rates_client: OandaExchangeRatesClient | None = None,
     ) -> None:
         self.lock = threading.RLock()
         self.settings = settings or PlatformSettings.from_env()
-        self.rng = random.Random(42)
         self.wallet_service = WalletLedgerService()
         self.auth_service = UserAuthKycService(self.wallet_service)
         self.paystack = paystack_client or PaystackClient(self.settings.paystack)
@@ -88,7 +90,16 @@ class MultiUserTradingRuntime:
             email_service=self.email_service,
             google_config=self.settings.google_auth,
         )
-        self.broker = PaperBrokerAdapter()
+        self.oanda_v20 = oanda_broker or OandaBrokerAdapter(
+            api_token=self.settings.oanda.api_token,
+            account_id=self.settings.oanda.account_id,
+            practice=not self.settings.oanda.is_live,
+        )
+        self.oanda_rates = oanda_rates_client or OandaExchangeRatesClient(
+            api_key=self.settings.oanda.api_token,
+        )
+        self._custom_broker_injected = broker is not None
+        self.broker: BrokerAdapter = broker or PaperBrokerAdapter()
         self.pairs = list(DEFAULT_SUPPORTED_PAIRS)
         self.prompt_interpreter = BotPromptInterpreter(tuple(self.pairs))
         self.store = PlatformStateStore(db_path) if db_path is not None else None
@@ -96,21 +107,22 @@ class MultiUserTradingRuntime:
             conn=self.store._conn if self.store is not None else None,
             tracked_pairs=tuple(self.pairs),
         )
-        self._anchored_spot_pairs: set[str] = set()
         self._paystack_tx_cache: dict[str, dict[str, Any]] = {}
 
         self.engines_by_user: dict[str, TradingEngine] = {}
         self.prompts_by_user: dict[str, list[BotPromptRecord]] = {}
         self._next_magic_number = 770100
 
-        # Market state & simulated events
+        # Strictly live API market state — zero hardcoded prices, candles, or fake sentiment
         self.step_counter = 0
-        self.news_blackout_enabled = False
-        self.wide_spread_enabled = False
         self.candles_by_pair: dict[str, list[Candle]] = {}
         self.ticks: dict[str, PriceTick] = {}
         self.sentiments: dict[str, SentimentSnapshot] = {}
-        self._seed_market()
+        self.market_data_source: str = "DISCONNECTED"
+        self.market_data_last_sync: datetime | None = None
+        self.market_data_error: str = ""
+        self.market_sync_ttl_seconds: int = 300
+        self.execution_notice: str = ""
 
         # Restore persisted users, wallets, bot configs, and prompt logs
         if self.store is not None:
@@ -202,126 +214,159 @@ class MultiUserTradingRuntime:
         if self.store is not None:
             self.store.save_prompt(record)
 
-    def _seed_market(self) -> None:
-        base_specs = {
-            "EUR/USD": (1.0840, 0.00045, 74.0),   # Uptrending
-            "GBP/USD": (1.2620, 0.00050, 71.0),   # Uptrending
-            "USD/JPY": (153.20, -0.055, 28.0),    # Downtrending
-            "GBP/JPY": (193.50, 0.008, 52.0),     # Sideways / choppy
-            "AUD/USD": (0.6540, 0.00038, 69.0),   # Uptrending
-            "USD/CHF": (0.8890, -0.00036, 31.0),  # Downtrending
-            "USD/CAD": (1.3680, 0.00010, 50.0),   # Sideways
-            "NZD/USD": (0.6020, 0.00032, 67.0),   # Mild uptrend
-        }
-        now = datetime.now(timezone.utc)
-        for sym, (start, drift, long_pct) in base_specs.items():
-            p_size = pip_size(sym)
-            candles: list[Candle] = []
-            price = start
-            for i in range(55):
-                if sym in {"GBP/JPY", "USD/CAD"}:
-                    delta = (8 * p_size) if (i % 2 == 0) else (-8 * p_size)
-                else:
-                    noise = self.rng.uniform(-0.35, 0.35) * abs(drift)
-                    delta = drift + noise
-                o = price
-                c = price + delta
-                h = max(o, c) + (6 * p_size)
-                l = min(o, c) - (6 * p_size)
-                candles.append(
-                    Candle(
-                        symbol=sym,
-                        timeframe="H1",
-                        open_time=now - timedelta(hours=55 - i),
-                        open=round(o, 6),
-                        high=round(h, 6),
-                        low=round(l, 6),
-                        close=round(c, 6),
-                        volume=round(self.rng.uniform(800, 2400), 1),
-                    )
-                )
-                price = c
-            self.candles_by_pair[sym] = candles
-            spread = 1.1 * p_size
-            self.ticks[sym] = PriceTick(
-                symbol=sym,
-                bid=round(price, 6),
-                ask=round(price + spread, 6),
-                timestamp=now,
-            )
-            self.sentiments[sym] = SentimentSnapshot(
-                symbol=sym,
-                long_pct=long_pct,
-                short_pct=round(100.0 - long_pct, 1),
-                news_polarity=0.15 if long_pct > 60 else (-0.15 if long_pct < 40 else 0.0),
-                source="OANDA Position Book (Sim)",
-                captured_at=now,
-            )
-
     def _active_events(self, now: datetime) -> list[EconomicEvent]:
-        events: list[EconomicEvent] = []
-        if self.live_hub.live_mode_enabled:
-            events.extend(
-                self.live_hub.get_upcoming_events(
-                    now - timedelta(hours=2),
-                    now + timedelta(hours=2),
-                )
-            )
-        if self.news_blackout_enabled:
-            events.append(
-                EconomicEvent(
-                    event_id="sim-nfp-live",
-                    currency="USD",
-                    title="US Non-Farm Employment Change (NFP)",
-                    impact=EventImpact.HIGH,
-                    scheduled_at_utc=now + timedelta(minutes=12),
-                )
-            )
-        return events
+        if not self.live_hub.live_mode_enabled:
+            return []
+        return self.live_hub.get_upcoming_events(
+            now - timedelta(hours=2),
+            now + timedelta(hours=2),
+        )
 
     def _current_sentiments(self, now: datetime) -> dict[str, SentimentSnapshot]:
-        return self.live_hub.enrich_sentiments(self.sentiments, now_utc=now)
-
-    def poll_live_feeds(self, force: bool = False) -> dict[str, Any]:
-        result = self.live_hub.poll_due_feeds(force=force)
-        spot_rates = self.live_hub.get_spot_rates()
-        if spot_rates and self.live_hub.live_mode_enabled:
-            with self.lock:
-                self._anchor_candles_to_spot_rates(spot_rates)
+        if self.sentiments:
+            return self.live_hub.enrich_sentiments(self.sentiments, now_utc=now)
+        # No hardcoded retail sentiment: derive purely from live RSS / Alpha Vantage / Finnhub headlines
+        result: dict[str, SentimentSnapshot] = {}
+        for sym in self.pairs:
+            live_sent = self.live_hub.get_sentiment(sym)
+            if live_sent is not None:
+                result[sym] = live_sent
         return result
 
-    def _anchor_candles_to_spot_rates(self, spot_rates: dict[str, float]) -> None:
-        """Shifts seeded candles smoothly to real live spot FX levels on first live sync."""
+    def poll_live_feeds(self, force: bool = False) -> dict[str, Any]:
+        return self.live_hub.poll_due_feeds(force=force)
+
+    def configure_oanda(
+        self,
+        api_token: str | None = None,
+        account_id: str | None = None,
+        environment: str | None = None,
+    ) -> dict[str, Any]:
+        with self.lock:
+            if api_token is not None and api_token.strip():
+                tok = api_token.strip()
+                self.settings.oanda.api_token = tok
+                self.oanda_v20.api_token = tok
+                self.oanda_rates.api_key = tok
+            if account_id is not None:
+                acc = account_id.strip()
+                self.settings.oanda.account_id = acc
+                self.oanda_v20.account_id = acc
+            if environment is not None and environment.strip().lower() in {"live", "practice"}:
+                env = environment.strip().lower()
+                self.settings.oanda.environment = env
+                self.oanda_v20.practice = env != "live"
+                self.oanda_v20.base_url = self.settings.oanda.base_url
+            self.market_data_last_sync = None
+        self.sync_live_market_data(force=True)
+        return self.get_broker_status()
+
+    def sync_live_market_data(self, force: bool = False) -> dict[str, Any]:
+        """Fetches real-time quotes, OHLC candles, and Position Book data strictly from OANDA APIs.
+
+        Never fabricates hardcoded prices or random-walk candles if the API is unavailable.
+        """
         now = datetime.now(timezone.utc)
-        for sym, live_price in spot_rates.items():
-            if sym not in self.candles_by_pair or live_price <= 0:
-                continue
-            candles = self.candles_by_pair[sym]
-            if not candles:
-                continue
-            if sym not in self._anchored_spot_pairs:
-                offset = live_price - candles[-1].close
-                self.candles_by_pair[sym] = [
-                    Candle(
-                        symbol=c.symbol,
-                        timeframe=c.timeframe,
-                        open_time=c.open_time,
-                        open=round(c.open + offset, 6),
-                        high=round(c.high + offset, 6),
-                        low=round(c.low + offset, 6),
-                        close=round(c.close + offset, 6),
-                        volume=c.volume,
-                    )
-                    for c in candles
-                ]
-                p_size = pip_size(sym)
-                self.ticks[sym] = PriceTick(
-                    symbol=sym,
-                    bid=round(live_price, 6),
-                    ask=round(live_price + 1.1 * p_size, 6),
-                    timestamp=now,
-                )
-                self._anchored_spot_pairs.add(sym)
+        with self.lock:
+            if not force and self.market_data_last_sync is not None:
+                elapsed = (now - self.market_data_last_sync).total_seconds()
+                if elapsed < self.market_sync_ttl_seconds and self.ticks:
+                    return {"synced": False, "cached": True, "source": self.market_data_source}
+            has_key = bool(self.oanda_v20.api_token or self.oanda_rates.api_key)
+
+        if not has_key:
+            with self.lock:
+                self.market_data_source = "DISCONNECTED"
+                self.market_data_error = "OANDA_API_TOKEN is not configured. Add your OANDA key in .env."
+            return {"synced": False, "error": self.market_data_error}
+
+        # 1. Try OANDA v20 Trading & Streaming API first (gives real broker execution + H1 candles + Position Book)
+        v20_err = ""
+        if self.oanda_v20.api_token:
+            try:
+                if self.oanda_v20.health_check():
+                    ticks = self.oanda_v20.get_latest_ticks(self.pairs)
+                    candles_map: dict[str, list[Candle]] = {}
+                    sentiments_map: dict[str, SentimentSnapshot] = {}
+                    for sym in self.pairs:
+                        c = self.oanda_v20.get_candles(sym, timeframe="H1", count=80)
+                        if c:
+                            candles_map[sym] = c
+                        s = self.oanda_v20.get_sentiment(sym)
+                        if s is not None:
+                            sentiments_map[sym] = s
+                    with self.lock:
+                        if not self._custom_broker_injected:
+                            self.broker = self.oanda_v20
+                            for eng in self.engines_by_user.values():
+                                eng.broker = self.oanda_v20
+                        self.ticks = ticks
+                        self.candles_by_pair = candles_map
+                        self.sentiments = sentiments_map
+                        self.market_data_source = f"OANDA v20 ({self.oanda_v20.environment.upper()})"
+                        self.market_data_last_sync = now
+                        self.market_data_error = ""
+                        self.market_sync_ttl_seconds = 15
+                        self.execution_notice = (
+                            f"Live OANDA v20 {self.oanda_v20.environment.upper()} broker execution active "
+                            f"(Account {self.oanda_v20.account_id})."
+                        )
+                    return {"synced": True, "source": self.market_data_source, "pairs": len(ticks)}
+                v20_err = self.oanda_v20.last_error
+            except BrokerError as exc:
+                v20_err = str(exc)
+
+        # 2. Fallback to OANDA Exchange Rates API v2 (for Exchange Rates API keys)
+        if self.oanda_rates.api_key:
+            try:
+                candles_map, ticks_map = self.oanda_rates.fetch_all_pairs(self.pairs, count=65)
+                if ticks_map and candles_map:
+                    with self.lock:
+                        self.ticks = ticks_map
+                        self.candles_by_pair = candles_map
+                        self.sentiments = {}  # No fake retail percentages; live RSS/JSON news only
+                        self.market_data_source = "OANDA Exchange Rates API v2"
+                        self.market_data_last_sync = now
+                        self.market_data_error = ""
+                        self.market_sync_ttl_seconds = 300
+                        self.execution_notice = (
+                            "Real OANDA quotes & candles active via OANDA Exchange Rates API v2. "
+                            "Order execution is in Paper Mode because this key is an Exchange Rates key "
+                            "(OANDA v20 Trading API returned: "
+                            f"{v20_err or 'requires v20 Personal Access Token'})."
+                        )
+                    return {"synced": True, "source": self.market_data_source, "pairs": len(ticks_map)}
+            except BrokerError as exc:
+                with self.lock:
+                    self.market_data_source = "DISCONNECTED"
+                    self.market_data_error = f"OANDA v20: {v20_err} | Exchange Rates API: {exc}"
+                return {"synced": False, "error": self.market_data_error}
+
+        with self.lock:
+            self.market_data_source = "DISCONNECTED"
+            self.market_data_error = v20_err or "Failed to connect to OANDA API."
+        return {"synced": False, "error": self.market_data_error}
+
+    def get_broker_status(self) -> dict[str, Any]:
+        with self.lock:
+            if isinstance(self.broker, OandaBrokerAdapter) and self.oanda_v20.connected:
+                exec_mode = f"OANDA_V20_{self.oanda_v20.environment.upper()}"
+            elif self.oanda_rates.connected:
+                exec_mode = "PAPER_DATA_FROM_OANDA_EXCHANGE_RATES"
+            else:
+                exec_mode = "DISCONNECTED"
+            return {
+                "market_data_source": self.market_data_source,
+                "market_data_connected": bool(self.ticks),
+                "market_data_last_sync": (
+                    self.market_data_last_sync.isoformat() if self.market_data_last_sync else None
+                ),
+                "market_data_error": self.market_data_error,
+                "execution_mode": exec_mode,
+                "execution_notice": self.execution_notice,
+                "oanda_v20": self.oanda_v20.public_status(),
+                "oanda_rates": self.oanda_rates.public_status(),
+            }
 
     # ------------------------------------------------------------------
     # Auth & KYC Operations
@@ -936,60 +981,14 @@ class MultiUserTradingRuntime:
             self._persist_bot(engine)
 
     # ------------------------------------------------------------------
-    # Market Tick & Multi-User Execution
+    # Live Market Sync & Multi-User Evaluation (Zero Hardcoded Figures)
     # ------------------------------------------------------------------
     def tick_once(self) -> None:
         with self.lock:
+            if not self.ticks or not self.candles_by_pair:
+                return
             self.step_counter += 1
             now = datetime.now(timezone.utc)
-            wave = math.sin(self.step_counter / 6.0)
-
-            for sym in self.pairs:
-                p_size = pip_size(sym)
-                candles = self.candles_by_pair[sym]
-                prev_close = candles[-1].close
-
-                if sym == "EUR/USD":
-                    step_pips = 2.8 + (1.8 * wave) + self.rng.uniform(-1.2, 1.4)
-                elif sym == "GBP/USD":
-                    step_pips = 2.2 - (1.5 * wave) + self.rng.uniform(-1.5, 1.5)
-                elif sym == "USD/JPY":
-                    step_pips = -2.6 + (1.4 * wave) + self.rng.uniform(-1.2, 1.2)
-                elif sym == "AUD/USD":
-                    step_pips = 2.1 + (1.3 * wave) + self.rng.uniform(-1.1, 1.2)
-                elif sym == "USD/CHF":
-                    step_pips = -2.0 + (1.1 * wave) + self.rng.uniform(-1.0, 1.0)
-                elif sym == "NZD/USD":
-                    step_pips = 1.7 - (1.0 * wave) + self.rng.uniform(-1.0, 1.0)
-                else:
-                    step_pips = (4.0 if self.step_counter % 2 == 0 else -4.0) + self.rng.uniform(-1.0, 1.0)
-
-                new_close = round(prev_close + (step_pips * p_size), 6)
-                high = round(max(prev_close, new_close) + (4 * p_size), 6)
-                low = round(min(prev_close, new_close) - (4 * p_size), 6)
-                candles.append(
-                    Candle(
-                        symbol=sym,
-                        timeframe="H1",
-                        open_time=now,
-                        open=prev_close,
-                        high=high,
-                        low=low,
-                        close=new_close,
-                        volume=round(self.rng.uniform(900, 2600), 1),
-                    )
-                )
-                if len(candles) > 80:
-                    del candles[0]
-
-                spread_pips = 4.2 if self.wide_spread_enabled else round(self.rng.uniform(0.8, 1.7), 2)
-                self.ticks[sym] = PriceTick(
-                    symbol=sym,
-                    bid=new_close,
-                    ask=round(new_close + spread_pips * p_size, 6),
-                    timestamp=now,
-                )
-
             events = self._active_events(now)
             live_sentiments = self._current_sentiments(now)
             for user_id, engine in list(self.engines_by_user.items()):
@@ -1035,12 +1034,16 @@ class MultiUserTradingRuntime:
             meter = CurrencyStrengthMeter(lookback_candles=12)
             strength_scores = meter.compute_scores(self.candles_by_pair)
 
-            open_positions = self.broker.list_open_positions(engine.config.magic_number)
+            try:
+                open_positions = self.broker.list_open_positions(engine.config.magic_number)
+            except BrokerError:
+                open_positions = []
+
             floating_total = Decimal("0")
             open_rows: list[dict[str, Any]] = []
             for p in open_positions:
-                tick = self.ticks[p.symbol]
-                fpnl = self.broker.compute_floating_pnl(p, tick)
+                tick = self.ticks.get(p.symbol)
+                fpnl = self.broker.compute_floating_pnl(p, tick) if tick is not None else Decimal("0")
                 floating_total += fpnl
                 open_rows.append(
                     {
@@ -1051,7 +1054,7 @@ class MultiUserTradingRuntime:
                         "side": p.side.value,
                         "lot_size": p.lot_size,
                         "entry_price": p.entry_price,
-                        "current_price": tick.bid if p.side.value == "BUY" else tick.ask,
+                        "current_price": (tick.bid if p.side.value == "BUY" else tick.ask) if tick else p.entry_price,
                         "stop_loss": p.stop_loss,
                         "take_profit": p.take_profit,
                         "breakeven_applied": p.breakeven_applied,
@@ -1061,32 +1064,43 @@ class MultiUserTradingRuntime:
                     }
                 )
 
-            closed_rows = [
-                {
-                    "trade_id": p.trade_id,
-                    "symbol": p.symbol,
-                    "side": p.side.value,
-                    "lot_size": p.lot_size,
-                    "entry_price": p.entry_price,
-                    "exit_price": p.exit_price,
-                    "realized_pnl": float(p.realized_pnl),
-                    "close_reason": p.close_reason,
-                    "closed_at": p.closed_at.isoformat() if p.closed_at else None,
-                }
-                for p in reversed(list(self.broker._positions.values()))
-                if p.status == TradeStatus.CLOSED and p.magic_number == engine.config.magic_number
-            ][:20]
+            if isinstance(self.broker, OandaBrokerAdapter):
+                try:
+                    closed_rows = self.broker.list_closed_trades(engine.config.magic_number, count=20)
+                except BrokerError:
+                    closed_rows = []
+            elif isinstance(self.broker, PaperBrokerAdapter):
+                closed_rows = [
+                    {
+                        "trade_id": p.trade_id,
+                        "symbol": p.symbol,
+                        "side": p.side.value,
+                        "lot_size": p.lot_size,
+                        "entry_price": p.entry_price,
+                        "exit_price": p.exit_price,
+                        "realized_pnl": float(p.realized_pnl),
+                        "close_reason": p.close_reason,
+                        "closed_at": p.closed_at.isoformat() if p.closed_at else None,
+                    }
+                    for p in reversed(list(self.broker._positions.values()))
+                    if p.status == TradeStatus.CLOSED and p.magic_number == engine.config.magic_number
+                ][:20]
+            else:
+                closed_rows = []
 
             live_sentiments = self._current_sentiments(now)
             market_rows: list[dict[str, Any]] = []
             for sym in self.pairs:
-                tick = self.ticks[sym]
+                tick = self.ticks.get(sym)
+                candles = self.candles_by_pair.get(sym)
+                if tick is None or not candles or len(candles) < 20:
+                    continue
                 tech = analyze_technicals(
-                    self.candles_by_pair[sym],
+                    candles,
                     adx_trend_threshold=engine.config.adx_trend_threshold,
                     adx_neutral_threshold=engine.config.adx_neutral_threshold,
                 )
-                sent = live_sentiments[sym]
+                sent = live_sentiments.get(sym)
                 market_rows.append(
                     {
                         "symbol": sym,
@@ -1099,10 +1113,10 @@ class MultiUserTradingRuntime:
                         "rsi": tech.rsi,
                         "ema_fast": tech.ema_fast,
                         "ema_slow": tech.ema_slow,
-                        "long_pct": sent.long_pct,
-                        "short_pct": sent.short_pct,
-                        "news_polarity": sent.news_polarity,
-                        "sentiment_source": sent.source,
+                        "long_pct": sent.long_pct if sent else None,
+                        "short_pct": sent.short_pct if sent else None,
+                        "news_polarity": sent.news_polarity if sent else 0.0,
+                        "sentiment_source": sent.source if sent else "Live OANDA Candles Only",
                     }
                 )
 
@@ -1190,10 +1204,7 @@ class MultiUserTradingRuntime:
                     "daily_realized_pnl": float(engine.drawdown_guard.daily_realized_pnl),
                     "floating_pnl": float(floating_total),
                 },
-                "simulation": {
-                    "news_blackout_enabled": self.news_blackout_enabled,
-                    "wide_spread_enabled": self.wide_spread_enabled,
-                },
+                "broker": self.get_broker_status(),
                 "wallet": {
                     "wallet_id": wallet.wallet_id,
                     "currency": wallet.currency,
@@ -1605,23 +1616,40 @@ def create_handler(runtime: MultiUserTradingRuntime):
                     )
                     return
 
-                if self.path == "/api/sim/toggle-news":
-                    with runtime.lock:
-                        runtime.news_blackout_enabled = not runtime.news_blackout_enabled
-                        runtime.tick_once()
-                        enabled = runtime.news_blackout_enabled
-                    self._send_json({"ok": True, "news_blackout_enabled": enabled})
+                if self.path == "/api/market/refresh":
+                    sync_res = runtime.sync_live_market_data(force=True)
+                    runtime.tick_once()
+                    self._send_json(
+                        {
+                            "ok": bool(sync_res.get("synced")),
+                            "sync": sync_res,
+                            "broker": runtime.get_broker_status(),
+                            "message": (
+                                f"Synced live quotes from {sync_res.get('source')} ({sync_res.get('pairs', 0)} pairs)."
+                                if sync_res.get("synced")
+                                else (sync_res.get("error") or "OANDA market sync failed.")
+                            ),
+                        }
+                    )
                     return
 
-                if self.path == "/api/sim/toggle-spread":
-                    with runtime.lock:
-                        runtime.wide_spread_enabled = not runtime.wide_spread_enabled
-                        runtime.tick_once()
-                        enabled = runtime.wide_spread_enabled
-                    self._send_json({"ok": True, "wide_spread_enabled": enabled})
+                if self.path == "/api/broker/oanda/config":
+                    status_info = runtime.configure_oanda(
+                        api_token=data.get("api_token"),
+                        account_id=data.get("account_id"),
+                        environment=data.get("environment"),
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "broker": status_info,
+                            "message": f"OANDA settings updated (source: {status_info['market_data_source']}).",
+                        }
+                    )
                     return
 
                 if self.path == "/api/sim/step":
+                    runtime.sync_live_market_data(force=False)
                     runtime.tick_once()
                     self._send_json({"ok": True})
                     return
@@ -1650,13 +1678,18 @@ def create_handler(runtime: MultiUserTradingRuntime):
 def run_server(host: str = "127.0.0.1", port: int = 8765, db_path: str | Path = DEFAULT_DB_PATH) -> None:
     runtime = MultiUserTradingRuntime(db_path=db_path)
 
-    def _sim_loop() -> None:
+    def _live_market_loop() -> None:
+        # Sync strictly from live OANDA API (v20 every 15s, Exchange Rates API every 5m) and evaluate active bots
         while True:
-            time.sleep(2.5)
-            runtime.tick_once()
+            try:
+                runtime.sync_live_market_data(force=False)
+                runtime.tick_once()
+            except Exception:
+                pass
+            time.sleep(15.0)
 
     def _live_feed_loop() -> None:
-        # Poll due RSS feeds (3m TTL), Economic Calendar (4h TTL), JSON APIs & Spot FX asynchronously
+        # Poll due RSS feeds (3m TTL), Economic Calendar (4h TTL), JSON APIs asynchronously
         while True:
             try:
                 runtime.poll_live_feeds(force=False)
@@ -1664,7 +1697,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8765, db_path: str | Path = 
                 pass
             time.sleep(30.0)
 
-    threading.Thread(target=_sim_loop, daemon=True).start()
+    threading.Thread(target=_live_market_loop, daemon=True).start()
     threading.Thread(target=_live_feed_loop, daemon=True).start()
 
     server = ThreadingHTTPServer((host, port), create_handler(runtime))

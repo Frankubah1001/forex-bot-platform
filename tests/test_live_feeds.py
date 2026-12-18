@@ -25,8 +25,10 @@ from forex_bot.ingestion.sentiment_scorer import (
     extract_pairs_and_currencies,
     score_headline_polarity,
 )
+from forex_bot.execution.oanda_adapter import OandaBrokerAdapter, OandaExchangeRatesClient
 from forex_bot.shared.models import BotState, DecisionType, EventImpact, SentimentSnapshot
 from forex_bot.web.server import MultiUserTradingRuntime
+from test_oanda_live_adapter import make_mock_oanda_exchange_rates_http
 
 
 SAMPLE_RSS_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -326,8 +328,22 @@ class TestLiveForexFeeds(unittest.TestCase):
         self.assertTrue(shock_verdict.news_shock_blocked)
         self.assertIsNone(shock_verdict.bias)
 
-        # 3) Live calendar blackout rule in MultiUserTradingRuntime
-        rt = MultiUserTradingRuntime(db_path=":memory:", live_data_hub=hub)
+        # 3) Live calendar blackout rule in MultiUserTradingRuntime (using mocked OANDA Exchange Rates API)
+        v20_unauth = OandaBrokerAdapter(
+            api_token="mock-key",
+            http_fn=lambda m, u, h, b, t: (401, b'{"errorMessage":"v20 unauth"}'),
+        )
+        rates_client = OandaExchangeRatesClient(
+            api_key="mock-key",
+            http_fn=make_mock_oanda_exchange_rates_http(),
+        )
+        rt = MultiUserTradingRuntime(
+            db_path=":memory:",
+            live_data_hub=hub,
+            oanda_broker=v20_unauth,
+            oanda_rates_client=rates_client,
+        )
+        rt.sync_live_market_data(force=True)
         try:
             user, _ = rt.register_user("live@example.com", "Live Trader", "StrongPass99!", True)
             rt.submit_kyc(user, "PASSPORT", "P11223344", "United Kingdom", "1991-03-15", "10 Downing St, London")

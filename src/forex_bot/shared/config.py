@@ -84,10 +84,34 @@ class GoogleAuthConfig:
 
 
 @dataclass
+class OandaConfig:
+    environment: str = "live"  # live | practice
+    api_token: str = ""
+    account_id: str = ""
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_token)
+
+    @property
+    def is_live(self) -> bool:
+        return self.environment.lower() == "live"
+
+    @property
+    def base_url(self) -> str:
+        return "https://api-fxtrade.oanda.com/v3" if self.is_live else "https://api-fxpractice.oanda.com/v3"
+
+
+@dataclass
 class PlatformSettings:
     paystack: PaystackConfig
     smtp: SmtpConfig
     google_auth: GoogleAuthConfig
+    oanda: OandaConfig = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.oanda is None:
+            self.oanda = OandaConfig()
 
     @classmethod
     def from_env(cls, env_path: str | Path | None = DEFAULT_ENV_PATH) -> PlatformSettings:
@@ -129,4 +153,10 @@ class PlatformSettings:
             client_id=os.environ.get("GOOGLE_CLIENT_ID", "").strip(),
         )
 
-        return cls(paystack=paystack, smtp=smtp, google_auth=google_auth)
+        oanda = OandaConfig(
+            environment=(os.environ.get("OANDA_ENVIRONMENT", "live") or "live").strip().lower(),
+            api_token=os.environ.get("OANDA_API_TOKEN", "").strip(),
+            account_id=os.environ.get("OANDA_ACCOUNT_ID", "").strip(),
+        )
+
+        return cls(paystack=paystack, smtp=smtp, google_auth=google_auth, oanda=oanda)
