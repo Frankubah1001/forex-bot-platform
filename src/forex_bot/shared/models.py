@@ -318,6 +318,8 @@ class UserAccount:
     kyc_status: KycStatus = KycStatus.UNVERIFIED
     kyc_submission: KycSubmission | None = None
     risk_disclosure_accepted_at: datetime | None = None
+    email_verified: bool = False
+    auth_provider: str = "password"  # password | gmail_smtp | google_oauth
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 

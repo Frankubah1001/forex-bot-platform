@@ -11,3 +11,7 @@ venv/
 data/*.db
 data/*.db-journal
 data/*.db-wal
+.env
+.env.*
+!.env.example
+.vscode/

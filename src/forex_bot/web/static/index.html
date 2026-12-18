@@ -130,7 +130,7 @@
 
     .tabs {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, 1fr);
       background: var(--surface-alt);
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -682,8 +682,11 @@
 
       <div class="auth-card">
         <div class="tabs" role="tablist" aria-label="Account access">
-          <button id="tab-register" type="button" class="tab-btn active" role="tab" aria-selected="true" onclick="switchAuthTab('register')">
-            Register Account
+          <button id="tab-gmail" type="button" class="tab-btn active" role="tab" aria-selected="true" onclick="switchAuthTab('gmail')">
+            Gmail Auth
+          </button>
+          <button id="tab-register" type="button" class="tab-btn" role="tab" aria-selected="false" onclick="switchAuthTab('register')">
+            Register
           </button>
           <button id="tab-login" type="button" class="tab-btn" role="tab" aria-selected="false" onclick="switchAuthTab('login')">
             Sign In
@@ -692,8 +695,69 @@
 
         <div id="auth-toast" class="toast" role="alert" aria-live="polite"></div>
 
+        <!-- Gmail Auth (SMTP OTP + Optional Google Sign-In) -->
+        <div id="gmail-auth-panel" class="auth-form">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.78rem;color:var(--muted);">
+            <span>Register or Sign In using your Gmail inbox</span>
+            <span id="smtp-status-badge" class="badge PENDING">SMTP CHECKING</span>
+          </div>
+
+          <form id="gmail-request-form" class="auth-form" onsubmit="requestGmailCode(event)">
+            <label>Gmail Address
+              <input id="gmail-email" type="email" autocomplete="email" placeholder="yourname@gmail.com" required />
+            </label>
+            <label>Full Legal Name (required for new registration)
+              <input id="gmail-name" type="text" autocomplete="name" placeholder="e.g. Alex Morgan" />
+            </label>
+            <label class="checkbox-row">
+              <input id="gmail-risk" type="checkbox" checked />
+              <span>I acknowledge Forex trading carries risk and agree to enforced stop-loss &amp; drawdown guardrails.</span>
+            </label>
+            <button type="submit" class="primary" style="padding:10px 14px;font-size:0.88rem;">
+              Send Gmail Verification Code
+            </button>
+          </form>
+
+          <form id="gmail-verify-form" class="auth-form hidden" onsubmit="verifyGmailCode(event)" style="border-top:1px solid var(--border);padding-top:12px;">
+            <div style="font-size:0.8rem;color:#93c5fd;" id="gmail-verify-hint">Enter the 6-digit code sent to your Gmail inbox.</div>
+            <label>6-Digit Verification Code
+              <input id="gmail-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" autocomplete="one-time-code" required />
+            </label>
+            <button type="submit" class="blue" style="padding:10px 14px;font-size:0.88rem;">
+              Verify Gmail Code &amp; Continue
+            </button>
+          </form>
+
+          <div id="google-oauth-wrap" class="hidden" style="border-top:1px solid var(--border);padding-top:12px;">
+            <div id="google-signin-btn"></div>
+          </div>
+
+          <details id="smtp-config-details" style="background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;padding:9px 11px;">
+            <summary style="cursor:pointer;font-size:0.78rem;font-weight:600;color:#cbd5e1;">
+              Gmail SMTP Settings (smtp.gmail.com)
+            </summary>
+            <form class="auth-form" style="margin-top:10px;" onsubmit="saveSmtpConfig(event)">
+              <label>Gmail SMTP Username
+                <input id="smtp-user" type="email" placeholder="sender@gmail.com" required />
+              </label>
+              <label>Gmail App Password (16 characters)
+                <input id="smtp-pass" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx" required />
+              </label>
+              <div class="form-grid">
+                <label>SMTP Host
+                  <input id="smtp-host" type="text" value="smtp.gmail.com" />
+                </label>
+                <label>Port (587 TLS / 465 SSL)
+                  <input id="smtp-port" type="number" value="587" />
+                </label>
+              </div>
+              <button type="submit" class="blue">Save Gmail SMTP Credentials</button>
+            </form>
+          </details>
+        </div>
+
         <!-- Register Form -->
-        <form id="register-form" class="auth-form" onsubmit="handleRegister(event)">
+        <form id="register-form" class="auth-form hidden" onsubmit="handleRegister(event)">
           <label>Full Legal Name
             <input id="reg-name" type="text" autocomplete="name" placeholder="e.g. Alex Morgan" minlength="2" required />
           </label>
@@ -917,35 +981,53 @@
         <div class="card">
           <h2>
             <span>Step 3: Fund Wallet &amp; Manage Bot Pool</span>
-            <span class="section-hint mono" id="wallet-id-hint">—</span>
+            <span style="display:flex;gap:6px;align-items:center;">
+              <span id="paystack-env-badge" class="badge ACTIVE">PAYSTACK: LIVE</span>
+              <span class="section-hint mono" id="wallet-id-hint">—</span>
+            </span>
           </h2>
           <div id="wallet-kyc-lock" class="lock-notice hidden">
             Wallet deposits, withdrawals, and bot allocations unlock once your KYC is VERIFIED.
           </div>
 
           <div class="form-grid">
-            <label>Amount (USD)
-              <input id="wallet-amt" type="number" value="1000" min="10" step="10" />
+            <label>Amount (USD to Credit)
+              <input id="wallet-amt" type="number" value="50" min="1" step="1" />
             </label>
             <label>Funding Method
-              <select id="wallet-method">
-                <option value="CARD">Debit / Credit Card (Instant)</option>
-                <option value="BANK_TRANSFER">Bank Transfer (ACH / SEPA)</option>
-                <option value="PAYSTACK">Paystack Instant Checkout</option>
+              <select id="wallet-method" onchange="updateDepositUi()">
+                <option value="PAYSTACK_LIVE">Paystack Live Checkout (Card / Bank / Transfer)</option>
+                <option value="CARD">Simulated Demo Deposit (Instant Paper)</option>
+                <option value="BANK_TRANSFER">Simulated Bank Transfer (Paper)</option>
               </select>
             </label>
           </div>
 
-          <div class="chip-row">
-            <button type="button" class="chip" onclick="setWalletAmt(100)">+$100</button>
-            <button type="button" class="chip" onclick="setWalletAmt(500)">+$500</button>
-            <button type="button" class="chip" onclick="setWalletAmt(1000)">+$1,000</button>
-            <button type="button" class="chip" onclick="setWalletAmt(2500)">+$2,500</button>
+          <div id="paystack-meta-note" style="font-size:0.74rem;color:var(--muted);margin-top:6px;">
+            Paystack Live enabled • Automated Paystack Transfers: OFF (<span class="mono">PAYSTACK_TRANSFERS_ENABLED=false</span>)
           </div>
 
-          <div class="inline-row" style="margin-bottom:14px;">
-            <button id="btn-deposit" class="primary" onclick="walletDeposit()">Deposit to Wallet</button>
+          <div class="chip-row">
+            <button type="button" class="chip" onclick="setWalletAmt(25)">$25</button>
+            <button type="button" class="chip" onclick="setWalletAmt(100)">$100</button>
+            <button type="button" class="chip" onclick="setWalletAmt(500)">$500</button>
+            <button type="button" class="chip" onclick="setWalletAmt(1000)">$1,000</button>
+          </div>
+
+          <div class="inline-row" style="margin-bottom:10px;">
+            <button id="btn-deposit" class="primary" onclick="walletDeposit()">Pay with Paystack Live</button>
             <button id="btn-withdraw" onclick="walletOp('/api/wallet/withdraw')">Withdraw USD</button>
+          </div>
+
+          <div id="paystack-verify-box" class="hidden" style="background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:12px;">
+            <div style="font-size:0.75rem;color:#93c5fd;margin-bottom:6px;">
+              Pending Paystack Checkout — complete payment and verify reference to credit your wallet:
+            </div>
+            <div class="inline-row">
+              <input id="paystack-ref-input" type="text" placeholder="Paystack reference" style="flex:1;min-width:140px;" />
+              <button type="button" class="primary" onclick="verifyPaystackRef()">Verify &amp; Credit</button>
+              <a id="paystack-auth-link" href="#" target="_blank" rel="noopener noreferrer" style="font-size:0.78rem;color:#93c5fd;">Open Checkout ↗</a>
+            </div>
           </div>
 
           <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:14px;">
@@ -1187,6 +1269,22 @@
     let feedConfigInitialized = false;
     let latestLiveMode = true;
     let pollTimer = null;
+    let activeGmailChallengeId = null;
+    let paystackPublicConfig = null;
+    let paystackScriptLoading = null;
+
+    function loadExternalScript(src) {
+      return new Promise((resolve, reject) => {
+        const existing = document.querySelector(`script[src="${src}"]`);
+        if (existing) { resolve(); return; }
+        const s = document.createElement("script");
+        s.src = src;
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error(`Failed to load ${src}`));
+        document.head.appendChild(s);
+      });
+    }
 
     function escHtml(str) {
       return String(str ?? "")
@@ -1212,13 +1310,151 @@
     }
 
     function switchAuthTab(tab) {
+      const isGmail = tab === "gmail";
       const isReg = tab === "register";
+      const isLogin = tab === "login";
+      document.getElementById("gmail-auth-panel").classList.toggle("hidden", !isGmail);
       document.getElementById("register-form").classList.toggle("hidden", !isReg);
-      document.getElementById("login-form").classList.toggle("hidden", isReg);
+      document.getElementById("login-form").classList.toggle("hidden", !isLogin);
+      document.getElementById("tab-gmail").classList.toggle("active", isGmail);
+      document.getElementById("tab-gmail").setAttribute("aria-selected", String(isGmail));
       document.getElementById("tab-register").classList.toggle("active", isReg);
       document.getElementById("tab-register").setAttribute("aria-selected", String(isReg));
-      document.getElementById("tab-login").classList.toggle("active", !isReg);
-      document.getElementById("tab-login").setAttribute("aria-selected", String(!isReg));
+      document.getElementById("tab-login").classList.toggle("active", isLogin);
+      document.getElementById("tab-login").setAttribute("aria-selected", String(isLogin));
+    }
+
+    async function loadPublicAuthConfig() {
+      try {
+        const res = await fetch("/api/auth/config");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        paystackPublicConfig = cfg.paystack || null;
+        const smtp = (cfg.gmail_auth && cfg.gmail_auth.smtp) || {};
+        const badge = document.getElementById("smtp-status-badge");
+        if (badge) {
+          badge.textContent = smtp.configured ? `SMTP READY (${smtp.username_masked || smtp.host})` : "SMTP NOT CONFIGURED";
+          badge.className = `badge ${smtp.configured ? "OK" : "PENDING"}`;
+        }
+        if (cfg.gmail_auth && cfg.gmail_auth.google_oauth_configured && cfg.gmail_auth.google_client_id) {
+          const wrap = document.getElementById("google-oauth-wrap");
+          wrap.classList.remove("hidden");
+          loadExternalScript("https://accounts.google.com/gsi/client").then(() => {
+            if (window.google && window.google.accounts) {
+              window.google.accounts.id.initialize({
+                client_id: cfg.gmail_auth.google_client_id,
+                callback: async (response) => {
+                  const r = await fetch("/api/auth/google", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id_token: response.credential, accept_risk_disclosure: true }),
+                  });
+                  const d = await r.json();
+                  if (!r.ok || d.ok === false) {
+                    showToast(d.error || "Google Sign-In failed", true, "auth-toast");
+                    return;
+                  }
+                  showAppView();
+                  showToast(d.message || "Signed in with Google!");
+                  await refresh();
+                },
+              });
+              window.google.accounts.id.renderButton(document.getElementById("google-signin-btn"), {
+                theme: "filled_black",
+                size: "large",
+                width: 340,
+              });
+            }
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function requestGmailCode(event) {
+      event.preventDefault();
+      try {
+        const res = await fetch("/api/auth/gmail/request-code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("gmail-email").value,
+            full_name: document.getElementById("gmail-name").value,
+            accept_risk_disclosure: document.getElementById("gmail-risk").checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "Could not send Gmail verification code", true, "auth-toast");
+          return;
+        }
+        activeGmailChallengeId = data.challenge_id;
+        document.getElementById("gmail-verify-form").classList.remove("hidden");
+        document.getElementById("gmail-verify-hint").textContent =
+          `Code sent to ${data.email} (${data.mode === "login" ? "Sign In" : "New Registration"}). Expires in 10 min.`;
+        document.getElementById("gmail-code").focus();
+        showToast(data.message || "Gmail verification code sent!", false, "auth-toast");
+      } catch (e) {
+        showToast(String(e), true, "auth-toast");
+      }
+    }
+
+    async function verifyGmailCode(event) {
+      event.preventDefault();
+      if (!activeGmailChallengeId) {
+        showToast("Please request a Gmail verification code first.", true, "auth-toast");
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/gmail/verify-code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            challenge_id: activeGmailChallengeId,
+            code: document.getElementById("gmail-code").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "Verification failed", true, "auth-toast");
+          return;
+        }
+        activeGmailChallengeId = null;
+        document.getElementById("gmail-code").value = "";
+        document.getElementById("gmail-verify-form").classList.add("hidden");
+        showAppView();
+        showToast(data.message || "Authenticated with Gmail!");
+        await refresh();
+      } catch (e) {
+        showToast(String(e), true, "auth-toast");
+      }
+    }
+
+    async function saveSmtpConfig(event) {
+      event.preventDefault();
+      try {
+        const res = await fetch("/api/auth/smtp/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            host: document.getElementById("smtp-host").value,
+            port: parseInt(document.getElementById("smtp-port").value, 10),
+            use_tls: true,
+            username: document.getElementById("smtp-user").value,
+            password: document.getElementById("smtp-pass").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          showToast(data.error || "Failed to save SMTP config", true, "auth-toast");
+          return;
+        }
+        document.getElementById("smtp-pass").value = "";
+        document.getElementById("smtp-config-details").open = false;
+        showToast("Gmail SMTP configured! You can now send verification codes.", false, "auth-toast");
+        await loadPublicAuthConfig();
+      } catch (e) {
+        showToast(String(e), true, "auth-toast");
+      }
     }
 
     function showAuthView() {
@@ -1336,9 +1572,70 @@
       document.getElementById("wallet-amt").value = val;
     }
 
+    function updateDepositUi() {
+      const method = document.getElementById("wallet-method").value;
+      const btn = document.getElementById("btn-deposit");
+      btn.textContent = method === "PAYSTACK_LIVE" ? "Pay with Paystack Live" : "Deposit (Simulated)";
+    }
+
+    async function verifyPaystackRef(explicitRef = null) {
+      const ref = (explicitRef || document.getElementById("paystack-ref-input").value || "").trim();
+      if (!ref) {
+        showToast("Enter a Paystack reference to verify.", true);
+        return;
+      }
+      const res = await postAction("/api/payments/paystack/verify", { reference: ref });
+      if (res && res.ok) {
+        document.getElementById("paystack-verify-box").classList.add("hidden");
+        document.getElementById("paystack-ref-input").value = "";
+      }
+    }
+
     async function walletDeposit() {
       const amount = document.getElementById("wallet-amt").value;
       const method = document.getElementById("wallet-method").value;
+      if (method === "PAYSTACK_LIVE") {
+        const init = await postAction(
+          "/api/payments/paystack/initialize",
+          { amount, callback_url: window.location.origin + "/" },
+          "Paystack Live checkout initialized."
+        );
+        if (!init || !init.ok) return;
+
+        document.getElementById("paystack-verify-box").classList.remove("hidden");
+        document.getElementById("paystack-ref-input").value = init.reference;
+        const authLink = document.getElementById("paystack-auth-link");
+        authLink.href = init.authorization_url || "#";
+
+        try {
+          if (!window.PaystackPop) {
+            await loadExternalScript("https://js.paystack.co/v1/inline.js");
+          }
+          if (window.PaystackPop) {
+            const handler = window.PaystackPop.setup({
+              key: init.public_key,
+              email: init.email,
+              amount: init.amount_subunits,
+              currency: init.currency,
+              ref: init.reference,
+              callback: function (response) {
+                verifyPaystackRef(response.reference || init.reference);
+              },
+              onClose: function () {
+                showToast("Paystack popup closed. If you completed payment, click Verify & Credit.");
+              },
+            });
+            handler.openIframe();
+            return;
+          }
+        } catch (_) {}
+
+        if (init.authorization_url) {
+          window.open(init.authorization_url, "_blank", "noopener,noreferrer");
+        }
+        return;
+      }
+
       await postAction(
         "/api/wallet/deposit",
         { amount, method },
@@ -1457,6 +1754,16 @@
       hdrKyc.className = `badge ${user.kyc_status}`;
       document.getElementById("tick-clock").textContent = `Tick #${data.step_counter}`;
       document.getElementById("wallet-id-hint").textContent = data.wallet.wallet_id;
+
+      if (data.payments && data.payments.paystack) {
+        const ps = data.payments.paystack;
+        paystackPublicConfig = ps;
+        const psBadge = document.getElementById("paystack-env-badge");
+        psBadge.textContent = ps.configured ? `PAYSTACK: ${ps.environment.toUpperCase()}` : "PAYSTACK: NOT SET";
+        psBadge.className = `badge ${ps.configured ? (ps.is_live ? "ACTIVE" : "PENDING") : "IDLE"}`;
+        document.getElementById("paystack-meta-note").innerHTML =
+          `Paystack <strong>${escHtml(ps.environment.toUpperCase())}</strong> (${escHtml(ps.currency)} @ ${escHtml(ps.ngn_per_usd)}/USD) • Automated Transfers: <strong>${ps.transfers_enabled ? "ON" : "OFF"}</strong>`;
+      }
 
       // Stepper
       document.getElementById("step-1-sub").textContent = user.email;
@@ -1775,12 +2082,20 @@
     }
 
     async function bootstrap() {
+      await loadPublicAuthConfig();
       try {
         const res = await fetch("/api/auth/me");
         const data = await res.json();
         if (data.authenticated) {
           showAppView();
           await refresh();
+          // Auto-verify if redirected back from Paystack hosted checkout
+          const params = new URLSearchParams(window.location.search);
+          const psRef = params.get("reference") || params.get("trxref");
+          if (psRef) {
+            window.history.replaceState({}, document.title, "/");
+            await verifyPaystackRef(psRef);
+          }
         } else {
           showAuthView();
         }

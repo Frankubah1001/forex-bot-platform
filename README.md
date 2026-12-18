@@ -21,10 +21,13 @@ Modular, production-oriented starter architecture for an automated multi-user Fo
   - Immutable decision audit logging and notification hooks.
 - **Double-Entry Wallet Ledger (`wallet/ledger.py`)**:
   - Idempotent deposits, bot capital allocation/deallocation, margin locking/releasing, realized PnL settlement, and withdrawal lock (`available = total_balance - max(locked_margin, allocated_capital)`).
-- **User Registration, Auth, KYC & Bot Prompting (`users/`, `core/prompt_parser.py`, `web/`)**:
-  - Multi-user registration and password authentication with `HttpOnly` session cookies + Bearer tokens and zero-dependency SQLite persistence (`data/platform.db`).
+- **User Registration, Gmail Auth (SMTP OTP / Google OAuth), KYC & Bot Prompting (`users/`, `core/prompt_parser.py`, `web/`)**:
+  - Multi-user registration and authentication via **Gmail SMTP OTP** (`smtp.gmail.com` STARTTLS/SSL), optional **Google Sign-In** (`GOOGLE_CLIENT_ID`), or email/password with `HttpOnly` session cookies + Bearer tokens and SQLite persistence (`data/platform.db`).
   - KYC identity verification workflow (`UNVERIFIED` -> `VERIFIED`) enforced before wallet funding or trading.
   - Natural-language **Prompt Bot to Trade** console allowing users to allocate wallet funds (exact USD, percentage, or full available balance), choose Big 8 major pairs, set risk/SL/TP/sentiment guardrails, and launch/pause/stop their personal bot.
+- **Paystack Live Checkout & Webhooks (`payments/paystack.py`)**:
+  - Real Paystack transaction initialization (`/transaction/initialize`), server-side verification (`/transaction/verify/{reference}`), HMAC-SHA512 webhook verification (`X-Paystack-Signature`) with idempotent double-entry wallet crediting, and strict `PAYSTACK_TRANSFERS_ENABLED` enforcement.
+  - Configure keys locally via `.env` (see `.env.example`; `.env` is gitignored).
 - **Broker Execution & Resilience (`execution/`)**:
   - `BrokerAdapter` abstraction with `PaperBrokerAdapter`, `OandaBrokerAdapter` template, `magic_number` isolation, idempotency keys, and exponential-backoff `RetryExecutor` with dead-letter logging.
 - **Live Real-Time Market Intelligence (`ingestion/live_feeds.py`, `ingestion/live_hub.py`, `ingestion/sentiment_scorer.py`)**:

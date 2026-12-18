@@ -106,8 +106,30 @@ class PlatformStateStore:
                 applied_changes_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS paystack_transactions (
+                reference TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                wallet_id TEXT NOT NULL,
+                amount_usd TEXT NOT NULL,
+                charge_amount TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                status TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT '',
+                environment TEXT NOT NULL DEFAULT 'live',
+                created_at TEXT NOT NULL,
+                verified_at TEXT
+            );
             """
         )
+        # Safe additive migrations for existing SQLite databases
+        existing_user_cols = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "email_verified" not in existing_user_cols:
+            self._conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+        if "auth_provider" not in existing_user_cols:
+            self._conn.execute("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'password'")
         self._conn.commit()
 
     def save_user(self, user: UserAccount) -> None:
@@ -130,12 +152,15 @@ class PlatformStateStore:
             """
             INSERT INTO users (
                 user_id, email, full_name, password_hash, password_salt, wallet_id,
-                kyc_status, kyc_json, risk_disclosure_accepted_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                kyc_status, kyc_json, risk_disclosure_accepted_at, email_verified,
+                auth_provider, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 full_name=excluded.full_name,
                 kyc_status=excluded.kyc_status,
                 kyc_json=excluded.kyc_json,
+                email_verified=excluded.email_verified,
+                auth_provider=excluded.auth_provider,
                 updated_at=excluded.updated_at
             """,
             (
@@ -148,11 +173,61 @@ class PlatformStateStore:
                 user.kyc_status.value,
                 kyc_json,
                 user.risk_disclosure_accepted_at.isoformat() if user.risk_disclosure_accepted_at else None,
+                1 if user.email_verified else 0,
+                user.auth_provider,
                 user.created_at.isoformat(),
                 user.updated_at.isoformat(),
             ),
         )
         self._conn.commit()
+
+    def save_paystack_tx(
+        self,
+        reference: str,
+        user_id: str,
+        wallet_id: str,
+        amount_usd: Decimal,
+        charge_amount: Decimal,
+        currency: str,
+        status: str,
+        channel: str = "",
+        environment: str = "live",
+        created_at: str | None = None,
+        verified_at: str | None = None,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO paystack_transactions (
+                reference, user_id, wallet_id, amount_usd, charge_amount,
+                currency, status, channel, environment, created_at, verified_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(reference) DO UPDATE SET
+                status=excluded.status,
+                channel=excluded.channel,
+                verified_at=excluded.verified_at
+            """,
+            (
+                reference,
+                user_id,
+                wallet_id,
+                str(amount_usd),
+                str(charge_amount),
+                currency,
+                status,
+                channel,
+                environment,
+                created_at or datetime.now().isoformat(),
+                verified_at,
+            ),
+        )
+        self._conn.commit()
+
+    def get_paystack_tx(self, reference: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM paystack_transactions WHERE reference = ?",
+            (reference,),
+        ).fetchone()
+        return dict(row) if row is not None else None
 
     def save_sessions(self, auth_service: UserAuthKycService) -> None:
         self._conn.execute("DELETE FROM sessions")
@@ -330,6 +405,8 @@ class PlatformStateStore:
                     if row["risk_disclosure_accepted_at"]
                     else None
                 ),
+                email_verified=bool(row["email_verified"]),
+                auth_provider=str(row["auth_provider"] or "password"),
                 created_at=datetime.fromisoformat(row["created_at"]),
                 updated_at=datetime.fromisoformat(row["updated_at"]),
             )

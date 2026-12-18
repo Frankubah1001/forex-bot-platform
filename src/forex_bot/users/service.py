@@ -113,11 +113,67 @@ class UserAuthKycService:
         if not user_id:
             raise AuthenticationError("Invalid email or password.")
         user = self._users_by_id[user_id]
+        if not user.password_hash or not user.password_salt:
+            raise AuthenticationError("This account uses Gmail Auth. Please sign in with Gmail verification.")
         expected = _hash_password(password, user.password_salt)
         if not hmac.compare_digest(expected, user.password_hash):
             raise AuthenticationError("Invalid email or password.")
         token = self._create_session(user.user_id)
         return user, token
+
+    def get_user_by_email(self, email: str) -> UserAccount | None:
+        uid = self._user_id_by_email.get(email.strip().lower())
+        return self._users_by_id.get(uid) if uid else None
+
+    def register_or_login_gmail(
+        self,
+        email: str,
+        full_name: str = "",
+        auth_provider: str = "gmail_smtp",
+        accept_risk_disclosure: bool = True,
+    ) -> tuple[UserAccount, WalletAccount | None, str, bool]:
+        normalized_email = email.strip().lower()
+        if not _EMAIL_RE.match(normalized_email):
+            raise RegistrationError("Please enter a valid Gmail / email address.")
+
+        existing = self.get_user_by_email(normalized_email)
+        if existing is not None:
+            existing.email_verified = True
+            existing.updated_at = datetime.now(timezone.utc)
+            token = self._create_session(existing.user_id)
+            return existing, None, token, False
+
+        cleaned_name = full_name.strip() or normalized_email.split("@", 1)[0].replace(".", " ").title()
+        if len(cleaned_name) < 2:
+            raise RegistrationError("Full legal name must be at least 2 characters.")
+        if not accept_risk_disclosure:
+            raise RegistrationError("You must accept the Forex trading risk disclosure to register.")
+
+        now = datetime.now(timezone.utc)
+        user_id = f"usr-{uuid.uuid4().hex[:12]}"
+        wallet = self.wallet_service.create_wallet(
+            user_id=user_id,
+            currency="USD",
+            wallet_id=f"wal-{uuid.uuid4().hex[:12]}",
+        )
+        user = UserAccount(
+            user_id=user_id,
+            email=normalized_email,
+            full_name=cleaned_name,
+            password_hash="",
+            password_salt="",
+            wallet_id=wallet.wallet_id,
+            kyc_status=KycStatus.UNVERIFIED,
+            risk_disclosure_accepted_at=now,
+            email_verified=True,
+            auth_provider=auth_provider,
+            created_at=now,
+            updated_at=now,
+        )
+        self._users_by_id[user_id] = user
+        self._user_id_by_email[normalized_email] = user_id
+        token = self._create_session(user_id)
+        return user, wallet, token, True
 
     def logout(self, token: str | None) -> None:
         if token:
@@ -275,6 +331,8 @@ class UserAuthKycService:
             "email": user.email,
             "full_name": user.full_name,
             "wallet_id": user.wallet_id,
+            "email_verified": user.email_verified,
+            "auth_provider": user.auth_provider,
             "kyc_status": user.kyc_status.value,
             "kyc_verified": user.kyc_status == KycStatus.VERIFIED,
             "kyc_submission": kyc_data,

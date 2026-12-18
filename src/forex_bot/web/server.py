@@ -20,6 +20,12 @@ from forex_bot.core.engine import TradingEngine
 from forex_bot.core.prompt_parser import BotPromptInterpreter, DEFAULT_SUPPORTED_PAIRS
 from forex_bot.execution.paper_adapter import PaperBrokerAdapter
 from forex_bot.ingestion.live_hub import LiveDataHub
+from forex_bot.payments.paystack import (
+    PaystackClient,
+    PaystackError,
+    PaystackTransferDisabledError,
+)
+from forex_bot.shared.config import PlatformSettings
 from forex_bot.shared.models import (
     BotConfig,
     BotPromptRecord,
@@ -36,6 +42,12 @@ from forex_bot.shared.models import (
     UserAccount,
     pip_size,
     validate_currency_pair,
+)
+from forex_bot.users.email_auth import (
+    GmailAuthService,
+    SmtpDeliveryError,
+    SmtpEmailService,
+    SmtpNotConfiguredError,
 )
 from forex_bot.users.service import (
     AuthenticationError,
@@ -59,11 +71,23 @@ class MultiUserTradingRuntime:
         self,
         db_path: str | Path | None = DEFAULT_DB_PATH,
         live_data_hub: LiveDataHub | None = None,
+        settings: PlatformSettings | None = None,
+        paystack_client: PaystackClient | None = None,
+        email_service: SmtpEmailService | None = None,
+        gmail_auth_service: GmailAuthService | None = None,
     ) -> None:
         self.lock = threading.RLock()
+        self.settings = settings or PlatformSettings.from_env()
         self.rng = random.Random(42)
         self.wallet_service = WalletLedgerService()
         self.auth_service = UserAuthKycService(self.wallet_service)
+        self.paystack = paystack_client or PaystackClient(self.settings.paystack)
+        self.email_service = email_service or SmtpEmailService(self.settings.smtp)
+        self.gmail_auth = gmail_auth_service or GmailAuthService(
+            auth_service=self.auth_service,
+            email_service=self.email_service,
+            google_config=self.settings.google_auth,
+        )
         self.broker = PaperBrokerAdapter()
         self.pairs = list(DEFAULT_SUPPORTED_PAIRS)
         self.prompt_interpreter = BotPromptInterpreter(tuple(self.pairs))
@@ -73,6 +97,7 @@ class MultiUserTradingRuntime:
             tracked_pairs=tuple(self.pairs),
         )
         self._anchored_spot_pairs: set[str] = set()
+        self._paystack_tx_cache: dict[str, dict[str, Any]] = {}
 
         self.engines_by_user: dict[str, TradingEngine] = {}
         self.prompts_by_user: dict[str, list[BotPromptRecord]] = {}
@@ -334,6 +359,68 @@ class MultiUserTradingRuntime:
             self.auth_service.logout(token)
             self._persist_sessions()
 
+    def request_gmail_otp(
+        self,
+        email: str,
+        full_name: str = "",
+        accept_risk_disclosure: bool = False,
+    ) -> dict[str, Any]:
+        with self.lock:
+            challenge = self.gmail_auth.request_otp(
+                email=email,
+                full_name=full_name,
+                accept_risk_disclosure=accept_risk_disclosure,
+            )
+            return {
+                "challenge_id": challenge.challenge_id,
+                "email": challenge.email,
+                "mode": challenge.mode,
+                "expires_in_seconds": GmailAuthService.OTP_TTL_MINUTES * 60,
+                "message": f"Verification code sent to {challenge.email} via Gmail SMTP.",
+            }
+
+    def verify_gmail_otp(self, challenge_id: str, code: str) -> tuple[UserAccount, str, bool]:
+        with self.lock:
+            user, created_wallet, token, is_new = self.gmail_auth.verify_otp(challenge_id, code)
+            engine = self._ensure_engine(user)
+            self._persist_user(user)
+            if created_wallet is not None:
+                self._persist_wallet(created_wallet.wallet_id)
+            self._persist_bot(engine)
+            self._persist_sessions()
+            return user, token, is_new
+
+    def authenticate_google_token(
+        self,
+        id_token: str,
+        accept_risk_disclosure: bool = True,
+    ) -> tuple[UserAccount, str, bool]:
+        with self.lock:
+            user, created_wallet, token, is_new = self.gmail_auth.authenticate_google_id_token(
+                id_token=id_token,
+                accept_risk_disclosure=accept_risk_disclosure,
+            )
+            engine = self._ensure_engine(user)
+            self._persist_user(user)
+            if created_wallet is not None:
+                self._persist_wallet(created_wallet.wallet_id)
+            self._persist_bot(engine)
+            self._persist_sessions()
+            return user, token, is_new
+
+    def configure_smtp(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            self.email_service.configure(
+                host=data.get("host"),
+                port=data.get("port"),
+                use_tls=data.get("use_tls"),
+                username=data.get("username"),
+                password=data.get("password"),
+                from_name=data.get("from_name"),
+                from_email=data.get("from_email"),
+            )
+            return self.email_service.public_status()
+
     def submit_kyc(
         self,
         user: UserAccount,
@@ -379,9 +466,12 @@ class MultiUserTradingRuntime:
                 "available_for_withdrawal": float(wallet.available_for_withdrawal),
             }
 
-    def withdraw_wallet(self, user: UserAccount, amount: Decimal) -> dict[str, Any]:
+    def withdraw_wallet(self, user: UserAccount, amount: Decimal, channel: str = "MANUAL") -> dict[str, Any]:
         with self.lock:
             self.auth_service.require_kyc_verified(user.user_id)
+            if channel.strip().upper() == "PAYSTACK_TRANSFER":
+                # Enforces PAYSTACK_TRANSFERS_ENABLED=false before touching funds
+                self.paystack.initiate_transfer(amount, recipient_code="", reason="User wallet withdrawal")
             ref = f"wd-{uuid.uuid4().hex[:8]}"
             self.wallet_service.withdraw(user.wallet_id, amount, ref, str(uuid.uuid4()))
             self._persist_wallet(user.wallet_id)
@@ -392,6 +482,188 @@ class MultiUserTradingRuntime:
                 "total_balance": float(wallet.total_balance),
                 "available_for_withdrawal": float(wallet.available_for_withdrawal),
             }
+
+    def initialize_paystack_deposit(
+        self,
+        user: UserAccount,
+        amount_usd: Decimal,
+        currency: str | None = None,
+        callback_url: str | None = None,
+    ) -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            init = self.paystack.initialize_transaction(
+                email=user.email,
+                amount_usd=amount_usd,
+                currency=currency,
+                callback_url=callback_url,
+                metadata={"user_id": user.user_id, "wallet_id": user.wallet_id},
+            )
+            tx_info = {
+                "reference": init.reference,
+                "user_id": user.user_id,
+                "wallet_id": user.wallet_id,
+                "amount_usd": str(init.amount_usd),
+                "charge_amount": str(init.charge_amount),
+                "currency": init.currency,
+                "status": "PENDING",
+                "environment": init.environment,
+            }
+            self._paystack_tx_cache[init.reference] = tx_info
+            if self.store is not None:
+                self.store.save_paystack_tx(
+                    reference=init.reference,
+                    user_id=user.user_id,
+                    wallet_id=user.wallet_id,
+                    amount_usd=init.amount_usd,
+                    charge_amount=init.charge_amount,
+                    currency=init.currency,
+                    status="PENDING",
+                    environment=init.environment,
+                )
+            return {
+                "reference": init.reference,
+                "authorization_url": init.authorization_url,
+                "access_code": init.access_code,
+                "public_key": init.public_key,
+                "amount_usd": float(init.amount_usd),
+                "charge_amount": float(init.charge_amount),
+                "amount_subunits": init.amount_subunits,
+                "currency": init.currency,
+                "environment": init.environment,
+                "email": user.email,
+            }
+
+    def _credit_verified_paystack(
+        self,
+        user: UserAccount,
+        reference: str,
+        credited_usd: Decimal,
+        paid_amount: Decimal,
+        currency: str,
+        channel: str,
+        paid_at: str | None,
+    ) -> dict[str, Any]:
+        idem_key = f"paystack:{reference}"
+        entry = self.wallet_service.deposit(user.wallet_id, credited_usd, reference, idem_key)
+        if entry is not None:
+            entry.metadata.update(
+                {
+                    "method": "PAYSTACK_LIVE" if self.paystack.config.is_live else "PAYSTACK_TEST",
+                    "channel": channel,
+                    "paid_amount": str(paid_amount),
+                    "paid_currency": currency,
+                }
+            )
+        self._persist_wallet(user.wallet_id)
+        if self.store is not None:
+            self.store.save_paystack_tx(
+                reference=reference,
+                user_id=user.user_id,
+                wallet_id=user.wallet_id,
+                amount_usd=credited_usd,
+                charge_amount=paid_amount,
+                currency=currency,
+                status="VERIFIED",
+                channel=channel,
+                environment=self.paystack.config.environment,
+                verified_at=paid_at or datetime.now(timezone.utc).isoformat(),
+            )
+        if entry is not None:
+            self.email_service.send_deposit_receipt(user.email, user.full_name, credited_usd, reference)
+        wallet = self.wallet_service.get_wallet(user.wallet_id)
+        return {
+            "reference": reference,
+            "credited_usd": float(credited_usd),
+            "paid_amount": float(paid_amount),
+            "currency": currency,
+            "channel": channel,
+            "already_credited": entry is None,
+            "total_balance": float(wallet.total_balance),
+            "available_for_withdrawal": float(wallet.available_for_withdrawal),
+        }
+
+    def verify_paystack_deposit(self, user: UserAccount, reference: str) -> dict[str, Any]:
+        with self.lock:
+            self.auth_service.require_kyc_verified(user.user_id)
+            tx_record = self._paystack_tx_cache.get(reference) or (
+                self.store.get_paystack_tx(reference) if self.store is not None else None
+            )
+            if tx_record is not None and tx_record["user_id"] != user.user_id:
+                raise PaystackError("This Paystack transaction reference does not belong to your account.")
+
+            verified = self.paystack.verify_transaction(reference)
+            if verified.status != "success":
+                raise PaystackError(
+                    f"Paystack transaction '{reference}' is not successful (status: {verified.status})."
+                )
+            if tx_record is None and verified.customer_email and verified.customer_email != user.email.lower():
+                raise PaystackError("Paystack customer email does not match your registered account.")
+
+            return self._credit_verified_paystack(
+                user=user,
+                reference=verified.reference,
+                credited_usd=verified.credited_usd,
+                paid_amount=verified.paid_amount,
+                currency=verified.currency,
+                channel=verified.channel,
+                paid_at=verified.paid_at,
+            )
+
+    def handle_paystack_webhook(self, raw_body: bytes, signature: str) -> dict[str, Any]:
+        if not self.paystack.verify_webhook_signature(raw_body, signature):
+            raise AuthenticationError("Invalid Paystack webhook signature.")
+        payload = json.loads(raw_body.decode("utf-8"))
+        event_type = str(payload.get("event") or "")
+        if event_type != "charge.success":
+            return {"ok": True, "ignored_event": event_type}
+
+        data = payload.get("data") or {}
+        reference = str(data.get("reference") or "").strip()
+        if not reference:
+            raise PaystackError("Webhook payload missing transaction reference.")
+
+        with self.lock:
+            tx_record = self._paystack_tx_cache.get(reference) or (
+                self.store.get_paystack_tx(reference) if self.store is not None else None
+            )
+            user: UserAccount | None = None
+            if tx_record is not None:
+                user = self.auth_service.get_user(tx_record["user_id"])
+            else:
+                meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+                if meta.get("user_id") and meta["user_id"] in self.auth_service._users_by_id:
+                    user = self.auth_service.get_user(meta["user_id"])
+                else:
+                    cust_email = str((data.get("customer") or {}).get("email") or "").strip().lower()
+                    user = self.auth_service.get_user_by_email(cust_email) if cust_email else None
+
+            if user is None:
+                return {"ok": True, "ignored": "No matching user found for reference."}
+
+            paid_subunits = int(data.get("amount") or 0)
+            paid_major = (Decimal(paid_subunits) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ccy = str(data.get("currency") or self.paystack.config.currency).upper()
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            if ccy == "USD":
+                credited_usd = paid_major
+            elif meta.get("amount_usd"):
+                credited_usd = Decimal(str(meta["amount_usd"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            else:
+                credited_usd = (paid_major / self.paystack.config.ngn_per_usd).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+
+            res = self._credit_verified_paystack(
+                user=user,
+                reference=reference,
+                credited_usd=credited_usd,
+                paid_amount=paid_major,
+                currency=ccy,
+                channel=str(data.get("channel") or "paystack_webhook"),
+                paid_at=data.get("paid_at"),
+            )
+            return {"ok": True, **res}
 
     def allocate_to_bot(self, user: UserAccount, amount: Decimal) -> dict[str, Any]:
         with self.lock:
@@ -934,6 +1206,10 @@ class MultiUserTradingRuntime:
                 },
                 "prompts": prompt_rows,
                 "live_feeds": self.live_hub.get_status_payload(now),
+                "payments": {
+                    "paystack": self.paystack.public_status(),
+                },
+                "gmail_auth": self.gmail_auth.public_status(),
                 "currency_strength": strength_scores,
                 "markets": market_rows,
                 "open_positions": open_rows,
@@ -988,11 +1264,16 @@ def create_handler(runtime: MultiUserTradingRuntime):
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_json(self) -> dict[str, Any]:
+        def _read_raw_body(self) -> bytes:
             length = int(self.headers.get("Content-Length", "0"))
             if length <= 0:
+                return b""
+            return self.rfile.read(length)
+
+        def _read_json(self) -> dict[str, Any]:
+            raw = self._read_raw_body()
+            if not raw:
                 return {}
-            raw = self.rfile.read(length)
             return json.loads(raw.decode("utf-8"))
 
         def _session_cookie(self, token: str) -> str:
@@ -1036,6 +1317,19 @@ def create_handler(runtime: MultiUserTradingRuntime):
                     self._send_json({"postgres": pg_schema, "sqlite": sqlite_schema})
                     return
 
+                if self.path == "/api/auth/config":
+                    self._send_json(
+                        {
+                            "gmail_auth": runtime.gmail_auth.public_status(),
+                            "paystack": runtime.paystack.public_status(),
+                        }
+                    )
+                    return
+
+                if self.path == "/api/payments/paystack/config":
+                    self._send_json(runtime.paystack.public_status())
+                    return
+
                 if self.path == "/api/auth/me":
                     token = self._extract_token()
                     user = runtime.auth_service.get_user_by_token(token)
@@ -1067,6 +1361,14 @@ def create_handler(runtime: MultiUserTradingRuntime):
 
         def do_POST(self) -> None:
             try:
+                # Webhook needs exact raw bytes for HMAC-SHA512 verification
+                if self.path == "/api/payments/paystack/webhook":
+                    raw_body = self._read_raw_body()
+                    sig = self.headers.get("X-Paystack-Signature", "")
+                    res = runtime.handle_paystack_webhook(raw_body, sig)
+                    self._send_json(res)
+                    return
+
                 data = self._read_json()
 
                 # Public auth endpoints
@@ -1101,6 +1403,67 @@ def create_handler(runtime: MultiUserTradingRuntime):
                             "user": UserAuthKycService.serialize_user(user),
                         },
                         set_cookie=self._session_cookie(token),
+                    )
+                    return
+
+                if self.path == "/api/auth/gmail/request-code":
+                    res = runtime.request_gmail_otp(
+                        email=str(data.get("email", "")),
+                        full_name=str(data.get("full_name", "")),
+                        accept_risk_disclosure=bool(data.get("accept_risk_disclosure", False)),
+                    )
+                    self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/auth/gmail/verify-code":
+                    user, token, is_new = runtime.verify_gmail_otp(
+                        challenge_id=str(data.get("challenge_id", "")),
+                        code=str(data.get("code", "")),
+                    )
+                    msg = (
+                        "Gmail registration verified! Complete KYC to fund your wallet and trade."
+                        if is_new
+                        else f"Signed in with Gmail as {user.full_name}!"
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "token": token,
+                            "is_new_user": is_new,
+                            "user": UserAuthKycService.serialize_user(user),
+                            "message": msg,
+                        },
+                        status=HTTPStatus.CREATED if is_new else HTTPStatus.OK,
+                        set_cookie=self._session_cookie(token),
+                    )
+                    return
+
+                if self.path == "/api/auth/google":
+                    user, token, is_new = runtime.authenticate_google_token(
+                        id_token=str(data.get("id_token", "")),
+                        accept_risk_disclosure=bool(data.get("accept_risk_disclosure", True)),
+                    )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "token": token,
+                            "is_new_user": is_new,
+                            "user": UserAuthKycService.serialize_user(user),
+                            "message": "Authenticated via Google Sign-In!",
+                        },
+                        status=HTTPStatus.CREATED if is_new else HTTPStatus.OK,
+                        set_cookie=self._session_cookie(token),
+                    )
+                    return
+
+                if self.path == "/api/auth/smtp/config":
+                    status_info = runtime.configure_smtp(data)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "smtp": status_info,
+                            "message": "Gmail SMTP settings saved for this session.",
+                        }
                     )
                     return
 
@@ -1139,8 +1502,34 @@ def create_handler(runtime: MultiUserTradingRuntime):
 
                 if self.path == "/api/wallet/withdraw":
                     amount = Decimal(str(data.get("amount", "0")))
-                    res = runtime.withdraw_wallet(user, amount)
+                    channel = str(data.get("channel", "MANUAL"))
+                    res = runtime.withdraw_wallet(user, amount, channel=channel)
                     self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/payments/paystack/initialize":
+                    amount = Decimal(str(data.get("amount", "0")))
+                    currency = data.get("currency")
+                    callback_url = data.get("callback_url")
+                    res = runtime.initialize_paystack_deposit(
+                        user=user,
+                        amount_usd=amount,
+                        currency=str(currency) if currency else None,
+                        callback_url=str(callback_url) if callback_url else None,
+                    )
+                    self._send_json({"ok": True, **res})
+                    return
+
+                if self.path == "/api/payments/paystack/verify":
+                    ref = str(data.get("reference", ""))
+                    res = runtime.verify_paystack_deposit(user=user, reference=ref)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            **res,
+                            "message": f"Paystack payment verified! +${res['credited_usd']:.2f} USD credited to wallet.",
+                        }
+                    )
                     return
 
                 if self.path == "/api/wallet/allocate":
@@ -1240,9 +1629,17 @@ def create_handler(runtime: MultiUserTradingRuntime):
                 self._send_json({"error": "Endpoint not found"}, status=HTTPStatus.NOT_FOUND)
             except AuthenticationError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.UNAUTHORIZED)
-            except KycRequiredError as exc:
+            except (KycRequiredError, PaystackTransferDisabledError) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN)
-            except (RegistrationError, ValueError, InvalidOperation, InsufficientFundsError) as exc:
+            except (
+                RegistrationError,
+                PaystackError,
+                SmtpNotConfiguredError,
+                SmtpDeliveryError,
+                ValueError,
+                InvalidOperation,
+                InsufficientFundsError,
+            ) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
