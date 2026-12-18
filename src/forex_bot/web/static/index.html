@@ -695,10 +695,18 @@
 
         <div id="auth-toast" class="toast" role="alert" aria-live="polite"></div>
 
-        <!-- Gmail Auth (SMTP OTP + Optional Google Sign-In) -->
+        <!-- Gmail Auth (Google Sign-In + Gmail SMTP OTP) -->
         <div id="gmail-auth-panel" class="auth-form">
+          <div id="google-oauth-wrap" class="hidden" style="display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+            <div style="font-size:0.78rem;color:#cbd5e1;width:100%;display:flex;justify-content:space-between;align-items:center;">
+              <strong>One-Click Google / Gmail Sign-In</strong>
+              <span class="badge OK">GOOGLE OAUTH READY</span>
+            </div>
+            <div id="google-signin-btn"></div>
+          </div>
+
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.78rem;color:var(--muted);">
-            <span>Register or Sign In using your Gmail inbox</span>
+            <span>Or verify via Gmail SMTP code</span>
             <span id="smtp-status-badge" class="badge PENDING">SMTP CHECKING</span>
           </div>
 
@@ -727,10 +735,6 @@
               Verify Gmail Code &amp; Continue
             </button>
           </form>
-
-          <div id="google-oauth-wrap" class="hidden" style="border-top:1px solid var(--border);padding-top:12px;">
-            <div id="google-signin-btn"></div>
-          </div>
 
           <details id="smtp-config-details" style="background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;padding:9px 11px;">
             <summary style="cursor:pointer;font-size:0.78rem;font-weight:600;color:#cbd5e1;">
